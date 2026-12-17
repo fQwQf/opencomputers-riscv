@@ -10,6 +10,7 @@ import java.util.List;
 
 import net.minecraft.nbt.NBTTagCompound;
 
+import com.ocriscv.cpu.NativeCpuBridge;
 import com.ocriscv.cpu.RamMemory;
 import com.ocriscv.cpu.TrapException;
 
@@ -86,6 +87,8 @@ public final class VirtioBlockDevice implements MmioDevice {
     /** Advertised {@code size_max} in VirtIO-blk config space (1 MiB hint for Linux virtio_blk). */
     private static final int CONFIG_SIZE_MAX = 1 << 20;
     /** Hard per-descriptor acceptance cap (64 MiB); guests like EDK II VirtioBlkDxe ignore size_max. */
+    private static final boolean NATIVE_DIRECT_IO =
+        System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux");
     private static final int MAX_SEG_SIZE = 64 << 20;
     /** Maximum data segments per request without INDIRECT_DESC: leaves 2 descriptors for header + status. */
     public static final int MAX_SEG_COUNT = QUEUE_NUM_MAX - 2;
@@ -226,6 +229,11 @@ public final class VirtioBlockDevice implements MmioDevice {
 
         @Override
         public synchronized void close() throws IOException {
+            try {
+                NativeCpuBridge.virtioBlockClose(file.getPath());
+            } catch (Throwable ignored) {
+                // Pure-Java backend tests without a loaded native library.
+            }
             raf.close();
         }
     }
@@ -852,6 +860,10 @@ public final class VirtioBlockDevice implements MmioDevice {
                     reqStatus = VIRTIO_BLK_S_IOERR;
                 } else {
                     long byteOff = sector * SECTOR_SIZE;
+                    long nativeHandle = (NATIVE_DIRECT_IO && backend instanceof FileBlockBackend) ? ram.getNativeHandle() : 0L;
+                    String nativePath = (nativeHandle != 0L)
+                        ? ((FileBlockBackend) backend).getFile().getPath() : null;
+                    boolean nativeReadOnly = backend.isReadOnly();
                     for (int i = 1; i < chain.size() - 1; i++) {
                         Descriptor d = chain.get(i);
                         if (d.len < 0 || d.len > MAX_SEG_SIZE
@@ -862,6 +874,19 @@ public final class VirtioBlockDevice implements MmioDevice {
                         }
                         if (d.len == 0) {
                             continue;
+                        }
+                        if (nativePath != null) {
+                            int done = NativeCpuBridge.virtioBlockRead(
+                                nativeHandle, d.addr, d.len, byteOff, nativePath, nativeReadOnly);
+                            if (done == d.len) {
+                                byteOff += d.len;
+                                writtenBytes += d.len;
+                                continue;
+                            }
+                            if (done != -2) {
+                                reqStatus = VIRTIO_BLK_S_IOERR;
+                                break;
+                            }
                         }
                         int remaining = d.len;
                         long guestAddr = d.addr;
@@ -886,6 +911,10 @@ public final class VirtioBlockDevice implements MmioDevice {
                         reqStatus = VIRTIO_BLK_S_IOERR;
                     } else {
                         long byteOff = sector * SECTOR_SIZE;
+                        long nativeHandle = (NATIVE_DIRECT_IO && backend instanceof FileBlockBackend) ? ram.getNativeHandle() : 0L;
+                        String nativePath = (nativeHandle != 0L)
+                            ? ((FileBlockBackend) backend).getFile().getPath() : null;
+                        boolean nativeReadOnly = backend.isReadOnly();
                         for (int i = 1; i < chain.size() - 1; i++) {
                             Descriptor d = chain.get(i);
                             if (d.len < 0 || d.len > MAX_SEG_SIZE || (long) d.len > backendSize - byteOff) {
@@ -894,6 +923,18 @@ public final class VirtioBlockDevice implements MmioDevice {
                             }
                             if (d.len == 0) {
                                 continue;
+                            }
+                            if (nativePath != null) {
+                                int done = NativeCpuBridge.virtioBlockWrite(
+                                    nativeHandle, d.addr, d.len, byteOff, nativePath, nativeReadOnly);
+                                if (done == d.len) {
+                                    byteOff += d.len;
+                                    continue;
+                                }
+                                if (done != -2) {
+                                    reqStatus = VIRTIO_BLK_S_IOERR;
+                                    break;
+                                }
                             }
                             int remaining = d.len;
                             long guestAddr = d.addr;

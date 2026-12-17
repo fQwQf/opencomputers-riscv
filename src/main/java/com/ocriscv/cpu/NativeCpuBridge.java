@@ -150,6 +150,15 @@ public final class NativeCpuBridge {
 
     public static native boolean writeRamBytes(long handle, long physAddr, byte[] src, int srcOff, int len);
 
+    // Direct zero-copy VirtIO file I/O against guest RAM pages (preadv/pwritev iovec)
+    public static native int virtioBlockRead(long handle, long guestAddr, int len, long fileOffset,
+        String path, boolean readOnly);
+
+    public static native int virtioBlockWrite(long handle, long guestAddr, int len, long fileOffset,
+        String path, boolean readOnly);
+
+    public static native void virtioBlockClose(String path);
+
     public static native boolean zeroRamBytes(long handle, long physAddr, int len);
 
     // CPU register / CSR state synchronization
