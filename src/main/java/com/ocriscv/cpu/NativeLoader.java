@@ -18,6 +18,7 @@ public final class NativeLoader {
     public static final String LINUX_X86_64_RESOURCE = "/assets/ocriscv/natives/linux-x86_64/libocriscv_native.so";
     public static final String LINUX_AARCH64_RESOURCE = "/assets/ocriscv/natives/linux-aarch64/libocriscv_native.so";
     public static final String WINDOWS_X86_64_RESOURCE = "/assets/ocriscv/natives/windows-x86_64/ocriscv_native.dll";
+    public static final String MACOS_AARCH64_RESOURCE = "/assets/ocriscv/natives/macos-aarch64/libocriscv_native.dylib";
 
     private static final String FALLBACK_INFO = "pure-java fallback";
     private static final int COPY_BUFFER_SIZE = 8192;
@@ -139,6 +140,10 @@ public final class NativeLoader {
             platformLabel = "linux-aarch64";
             resourcePath = LINUX_AARCH64_RESOURCE;
             suffix = ".so";
+        } else if (isArm64 && (osName.contains("mac") || osName.contains("darwin"))) {
+            platformLabel = "macos-aarch64";
+            resourcePath = MACOS_AARCH64_RESOURCE;
+            suffix = ".dylib";
         } else if (isX8664 && osName.contains("linux")) {
             platformLabel = "linux-x86_64";
             resourcePath = LINUX_X86_64_RESOURCE;

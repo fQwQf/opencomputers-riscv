@@ -1,5 +1,6 @@
 package com.ocriscv.platform;
 
+import java.nio.LongBuffer;
 import java.util.Arrays;
 
 import net.minecraft.nbt.NBTTagCompound;
@@ -157,6 +158,17 @@ public final class ClintDevice implements MmioDevice {
         out[3] = (valid && sbiTimerArmed[hartId]) ? 1L : 0L;
         out[4] = valid ? (msip[hartId] & 1L) : 0L;
         out[5] = ticksParam;
+    }
+
+    /** Zero-copy variant writing directly into the direct-buffer native slice parameter view. */
+    public synchronized void fillNativeParams(int hartId, LongBuffer out, long ticksParam) {
+        out.put(0, refreshMtimeLocked());
+        boolean valid = isValidHart(hartId);
+        out.put(1, valid ? mtimecmp[hartId] : -1L);
+        out.put(2, valid ? stimecmp[hartId] : -1L);
+        out.put(3, (valid && sbiTimerArmed[hartId]) ? 1L : 0L);
+        out.put(4, valid ? (msip[hartId] & 1L) : 0L);
+        out.put(5, ticksParam);
     }
 
     public synchronized long getMtime() {

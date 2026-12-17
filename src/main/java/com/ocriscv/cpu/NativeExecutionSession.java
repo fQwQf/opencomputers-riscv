@@ -1,5 +1,8 @@
 package com.ocriscv.cpu;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.LongBuffer;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -94,6 +97,21 @@ public final class NativeExecutionSession implements AutoCloseable {
         final long[] csrsBuf = new long[NativeCpuBridge.CSR_ARRAY_LEN];
         final long[] clintParams = new long[NativeCpuBridge.CLINT_PARAMS_LEN];
         final long[] outMeta = new long[NativeCpuBridge.OUT_META_LEN];
+        final ByteBuffer clintParamsDirect = ByteBuffer.allocateDirect(NativeCpuBridge.CLINT_PARAMS_LEN * 8)
+            .order(ByteOrder.nativeOrder());
+        final ByteBuffer outMetaDirect = ByteBuffer.allocateDirect(NativeCpuBridge.OUT_META_LEN * 8)
+            .order(ByteOrder.nativeOrder());
+        final LongBuffer clintParamsView = clintParamsDirect.asLongBuffer();
+        final LongBuffer outMetaView = outMetaDirect.asLongBuffer();
+        ByteBuffer regsDirect;
+        ByteBuffer fregsDirect;
+        ByteBuffer vregsDirect;
+        ByteBuffer csrsDirect;
+        LongBuffer regsView;
+        LongBuffer fregsView;
+        LongBuffer vregsView;
+        LongBuffer csrsView;
+        boolean directState;
         boolean fastUartDrainNeeded;
         boolean forcePreSync = true;
         boolean forceFullPull = false;
@@ -103,6 +121,41 @@ public final class NativeExecutionSession implements AutoCloseable {
         long syncedMip;
         long externalMipSeq;
         long seenMipSeq;
+
+        void initDirectState(long handle, int hartId) {
+            try {
+                ByteBuffer rb = NativeCpuBridge.getHartRegsView(handle, hartId);
+                ByteBuffer fb = NativeCpuBridge.getHartFregsView(handle, hartId);
+                ByteBuffer vb = NativeCpuBridge.getHartVregsView(handle, hartId);
+                ByteBuffer cb = NativeCpuBridge.getHartCsrsView(handle, hartId);
+                if (rb == null || fb == null || vb == null || cb == null
+                    || rb.capacity() < 32 * 8 || fb.capacity() < 32 * 8
+                    || vb.capacity() < VectorUnit.VREG_LONGS * 8
+                    || cb.capacity() < NativeCpuBridge.CSR_ARRAY_LEN * 8) {
+                    directState = false;
+                    return;
+                }
+                regsDirect = rb.order(ByteOrder.nativeOrder());
+                fregsDirect = fb.order(ByteOrder.nativeOrder());
+                vregsDirect = vb.order(ByteOrder.nativeOrder());
+                csrsDirect = cb.order(ByteOrder.nativeOrder());
+                regsView = regsDirect.asLongBuffer();
+                fregsView = fregsDirect.asLongBuffer();
+                vregsView = vregsDirect.asLongBuffer();
+                csrsView = csrsDirect.asLongBuffer();
+                directState = true;
+            } catch (Throwable ignored) {
+                directState = false;
+            }
+        }
+
+        /** Writes Java scratch arrays directly into native rv64_cpu_t memory. */
+        void syncScratchIntoNativeViews() {
+            regsView.put(0, regsBuf, 0, 32);
+            fregsView.put(0, fregsBuf, 0, 32);
+            vregsView.put(0, vregsBuf, 0, VectorUnit.VREG_LONGS);
+            csrsView.put(0, csrsBuf, 0, NativeCpuBridge.CSR_ARRAY_LEN);
+        }
     }
 
     // Per-hart reusable scratch buffers so concurrent MTTCG hart threads have zero allocation and zero contention.
@@ -135,6 +188,9 @@ public final class NativeExecutionSession implements AutoCloseable {
         this.hartScratch = new HartScratch[clampedHarts];
         for (int h = 0; h < clampedHarts; h++) {
             this.hartScratch[h] = new HartScratch();
+        }
+        for (int h = 0; h < clampedHarts; h++) {
+            this.hartScratch[h].initDirectState(created, h);
         }
         this.handleGuard = new HandleGuard(created);
         ACTIVE_GUARDS.put(Long.valueOf(created), this.handleGuard);
@@ -985,8 +1041,13 @@ public final class NativeExecutionSession implements AutoCloseable {
             try {
                 long h = requireOpenHandleLocked();
                 packCpuState(cpu, sc);
-                NativeCpuBridge.syncHartStateToNative(h, hartId, sc.regsBuf, sc.fregsBuf, sc.csrsBuf);
-                NativeCpuBridge.syncHartVectorRegsToNative(h, hartId, sc.vregsBuf);
+                if (sc.directState) {
+                    sc.syncScratchIntoNativeViews();
+                    NativeCpuBridge.syncHartStateToNativeDirect(h, hartId, true);
+                } else {
+                    NativeCpuBridge.syncHartStateToNative(h, hartId, sc.regsBuf, sc.fregsBuf, sc.csrsBuf);
+                    NativeCpuBridge.syncHartVectorRegsToNative(h, hartId, sc.vregsBuf);
+                }
             } finally {
                 handleGuard.lock.readLock()
                     .unlock();
@@ -1016,8 +1077,13 @@ public final class NativeExecutionSession implements AutoCloseable {
             try {
                 long h = requireOpenHandleLocked();
                 packCpuState(cpu, sc);
-                NativeCpuBridge.syncHartCpuRegsToNative(h, hartId, sc.regsBuf, sc.fregsBuf, sc.csrsBuf);
-                NativeCpuBridge.syncHartVectorRegsToNative(h, hartId, sc.vregsBuf);
+                if (sc.directState) {
+                    sc.syncScratchIntoNativeViews();
+                    NativeCpuBridge.syncHartStateToNativeDirect(h, hartId, false);
+                } else {
+                    NativeCpuBridge.syncHartCpuRegsToNative(h, hartId, sc.regsBuf, sc.fregsBuf, sc.csrsBuf);
+                    NativeCpuBridge.syncHartVectorRegsToNative(h, hartId, sc.vregsBuf);
+                }
             } finally {
                 handleGuard.lock.readLock()
                     .unlock();
@@ -1062,9 +1128,21 @@ public final class NativeExecutionSession implements AutoCloseable {
         boolean pullFp = !selective || (dirtyFlags & NativeCpuBridge.STATE_DIRTY_FP) != 0L;
         boolean pullVec = !selective || (dirtyFlags & NativeCpuBridge.STATE_DIRTY_VEC) != 0L;
         long h = requireOpenHandleLocked();
-        NativeCpuBridge.syncHartStateFromNative(h, hartId, sc.regsBuf, sc.fregsBuf, sc.csrsBuf);
-        if (pullVec) {
-            NativeCpuBridge.syncHartVectorRegsFromNative(h, hartId, sc.vregsBuf);
+        if (sc.directState) {
+            NativeCpuBridge.syncHartStateFromNativeDirect(h, hartId, pullFp, pullVec);
+            sc.regsView.get(0, sc.regsBuf, 0, 32);
+            if (pullFp) {
+                sc.fregsView.get(0, sc.fregsBuf, 0, 32);
+            }
+            if (pullVec) {
+                sc.vregsView.get(0, sc.vregsBuf, 0, VectorUnit.VREG_LONGS);
+            }
+            sc.csrsView.get(0, sc.csrsBuf, 0, NativeCpuBridge.CSR_ARRAY_LEN);
+        } else {
+            NativeCpuBridge.syncHartStateFromNative(h, hartId, sc.regsBuf, sc.fregsBuf, sc.csrsBuf);
+            if (pullVec) {
+                NativeCpuBridge.syncHartVectorRegsFromNative(h, hartId, sc.vregsBuf);
+            }
         }
 
         long[] regsBuf = sc.regsBuf;
@@ -1244,11 +1322,17 @@ public final class NativeExecutionSession implements AutoCloseable {
 
         while (remaining > 0) {
             long[] activeClintParams = null;
+            ByteBuffer activeClintDirect = null;
             if (clint != null) {
                 long ticksParam = (ticksPer256Insns == NativeCpuBridge.CLINT_TICKS_WALLCLOCK)
                     ? NativeCpuBridge.CLINT_TICKS_WALLCLOCK : Math.max(0L, ticksPer256Insns);
-                clint.fillNativeParams(hartId, clintParams, ticksParam);
-                activeClintParams = clintParams;
+                if (sc.directState) {
+                    clint.fillNativeParams(hartId, sc.clintParamsView, ticksParam);
+                    activeClintDirect = sc.clintParamsDirect;
+                } else {
+                    clint.fillNativeParams(hartId, clintParams, ticksParam);
+                    activeClintParams = clintParams;
+                }
             }
 
             long sliceHandle = handleGuard.handle;
@@ -1257,7 +1341,16 @@ public final class NativeExecutionSession implements AutoCloseable {
                 break;
             }
             syncFastUartLocked(bus, sliceHandle);
-            int exitCode = NativeCpuBridge.runHartSlice(sliceHandle, hartId, remaining, activeClintParams, outMeta);
+            int exitCode;
+            if (sc.directState) {
+                exitCode = NativeCpuBridge.runHartSliceDirect(sliceHandle, hartId, remaining,
+                    activeClintDirect, sc.outMetaDirect);
+                for (int i = 0; i < NativeCpuBridge.OUT_META_LEN; i++) {
+                    outMeta[i] = sc.outMetaView.get(i);
+                }
+            } else {
+                exitCode = NativeCpuBridge.runHartSlice(sliceHandle, hartId, remaining, activeClintParams, outMeta);
+            }
             ranSlice = true;
             lastSliceMip = outMeta[NativeCpuBridge.OUT_IDX_MIP];
             int sliceSteps = (int) outMeta[NativeCpuBridge.OUT_IDX_STEPS_EXECUTED];

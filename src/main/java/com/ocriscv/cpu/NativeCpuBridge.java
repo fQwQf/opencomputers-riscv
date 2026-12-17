@@ -1,5 +1,6 @@
 package com.ocriscv.cpu;
 
+import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -196,6 +197,20 @@ public final class NativeCpuBridge {
 
     public static native void syncHartVectorRegsFromNative(long handle, int hartId, long[] vregs);
 
+    // Zero-copy DirectByteBuffer views into the native hart state (single native source of truth).
+    // The returned buffers are native-order little-endian views valid for this hart's lifetime.
+    public static native ByteBuffer getHartRegsView(long handle, int hartId);
+
+    public static native ByteBuffer getHartFregsView(long handle, int hartId);
+
+    public static native ByteBuffer getHartVregsView(long handle, int hartId);
+
+    public static native ByteBuffer getHartCsrsView(long handle, int hartId);
+
+    public static native void syncHartStateToNativeDirect(long handle, int hartId, boolean full);
+
+    public static native long syncHartStateFromNativeDirect(long handle, int hartId, boolean pullFp, boolean pullVec);
+
     // Sparse RAM snapshot export / import
     public static native byte[] exportRamSparse(long handle);
 
@@ -205,6 +220,12 @@ public final class NativeCpuBridge {
     public static native int runSlice(long handle, int maxSteps, long[] clintParams, long[] outMeta);
 
     public static native int runHartSlice(long handle, int hartId, int maxSteps, long[] clintParams, long[] outMeta);
+
+    /** Zero-copy slice entry over direct ByteBuffers (6 longs clintParams, 14 longs outMeta). */
+    public static native int runSliceDirect(long handle, int maxSteps, ByteBuffer clintParams, ByteBuffer outMeta);
+
+    public static native int runHartSliceDirect(long handle, int hartId, int maxSteps, ByteBuffer clintParams,
+        ByteBuffer outMeta);
 
     public static native void completeMmio(long handle, long readValue, boolean fault, long faultCause, long faultTval);
 

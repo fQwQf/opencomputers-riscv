@@ -3,10 +3,14 @@ package com.ocriscv.cpu;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.InvocationHandler;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.LongBuffer;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.Collections;
@@ -261,6 +265,56 @@ public class NativeCpuParityTest {
         assertTrue("Native JNI library must load cleanly on Linux x86_64", NativeLoader.isAvailable());
         String info = NativeLoader.getLoadedLibraryInfo();
         assertTrue("Expected JNI backend info, got: " + info, info.contains("JNI"));
+    }
+
+    @Test
+    public void testDirectByteBufferStateViewsAndSlice() {
+        long handle = NativeCpuBridge.create(BASE, 1L << 20);
+        assertTrue("native handle", handle != 0L);
+        try {
+            ByteBuffer regsBuf = NativeCpuBridge.getHartRegsView(handle, 0);
+            ByteBuffer fregsBuf = NativeCpuBridge.getHartFregsView(handle, 0);
+            ByteBuffer vregsBuf = NativeCpuBridge.getHartVregsView(handle, 0);
+            ByteBuffer csrsBuf = NativeCpuBridge.getHartCsrsView(handle, 0);
+            assertNotNull(regsBuf);
+            assertNotNull(fregsBuf);
+            assertNotNull(vregsBuf);
+            assertNotNull(csrsBuf);
+            LongBuffer regs = regsBuf.order(ByteOrder.nativeOrder()).asLongBuffer();
+            LongBuffer csrs = csrsBuf.order(ByteOrder.nativeOrder()).asLongBuffer();
+
+            int addi = encI(0x13, 1, 0, 0, 42); // addi x1, x0, 42
+            NativeCpuBridge.writeRam32(handle, BASE, addi);
+            regs.put(1, 0L);
+            csrs.put(NativeCpuBridge.CSR_IDX_PC, BASE);
+            csrs.put(NativeCpuBridge.CSR_IDX_PRIVILEGE, RiscVCpu.PRIV_M);
+            csrs.put(NativeCpuBridge.CSR_IDX_HOST_SBI_ENABLED, 0L);
+            csrs.put(NativeCpuBridge.CSR_IDX_RES_VALID, 0L);
+            csrs.put(NativeCpuBridge.CSR_IDX_PENDING_ECALL_LEN, 4L);
+            NativeCpuBridge.syncHartStateToNativeDirect(handle, 0, true);
+
+            ByteBuffer outBuf = ByteBuffer.allocateDirect(NativeCpuBridge.OUT_META_LEN * 8)
+                .order(ByteOrder.nativeOrder());
+            LongBuffer out = outBuf.asLongBuffer();
+            int rc = NativeCpuBridge.runHartSliceDirect(handle, 0, 1, null, outBuf);
+            assertEquals(NativeCpuBridge.EXIT_BUDGET, rc);
+            assertEquals(1L, out.get(NativeCpuBridge.OUT_IDX_STEPS_EXECUTED));
+
+            NativeCpuBridge.syncHartStateFromNativeDirect(handle, 0, true, true);
+            assertEquals("Direct register view must reflect native execution", 42L, regs.get(1));
+            assertEquals("Direct CSR view must reflect native PC", BASE + 4L,
+                csrs.get(NativeCpuBridge.CSR_IDX_PC));
+
+            // Cross-check legacy snapshot agrees with the DirectByteBuffer single source.
+            long[] rArr = new long[32];
+            long[] fArr = new long[32];
+            long[] cArr = new long[NativeCpuBridge.CSR_ARRAY_LEN];
+            NativeCpuBridge.syncStateFromNative(handle, rArr, fArr, cArr);
+            assertEquals(42L, rArr[1]);
+            assertEquals(BASE + 4L, cArr[NativeCpuBridge.CSR_IDX_PC]);
+        } finally {
+            NativeCpuBridge.destroy(handle);
+        }
     }
 
     @Test
