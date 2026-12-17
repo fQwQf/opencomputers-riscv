@@ -16,7 +16,7 @@
 ## Features & Highlights
 
 ### CPU & Virtualization Engine
-- **Complete 64-bit RISC-V ISA**: `RV64IMAFDCV` (full `314/314` RVV 1.0 vector operations) + `Zba`/`Zbb`/`Zbs` bit manipulation + `Sv39` 3-level MMU + M/S/U privilege modes + Host SBI v1.0.
+- **Complete 64-bit RISC-V ISA**: `RV64IMAFDCV` (full `314/314` RVV 1.0 vector operations) + `Zba`/`Zbb`/`Zbs` bit manipulation + `Sv39` 3-level MMU + M/S/U privilege modes + Host SBI v2.0 (BASE/TIME/sPI/RFNC/HSM/SRST/PMU/SUSP/DBCN + legacy).
 - **QEMU `virt`-Compatible Hardware Platform**: SiFive CLINT, PLIC, NS16550A UART, SiFive Syscon, Goldfish RTC, PCIe ECAM + VirtIO-PCI 1.0, USB xHCI (HID & Mass Storage), and automatic FDT (`.dtb`) generation with boot entropy.
 - **1–8 Hart MTTCG SMP**: Symmetric multi-core RISC-V execution on decoupled background vCPU daemon threads with sub-millisecond `WFI` wakeup and zero server main-thread lock contention.
 - **Native acceleration** on Linux x86-64, Linux AArch64 and Windows x86-64 supports both the C11 interpreter and JIT. If the native library cannot load, the emulator uses Java.

@@ -660,11 +660,13 @@ public class VirtPlatformTest {
         cpu.setReg(RiscVCpu.REG_A7, SbiHandler.EID_SRST);
         cpu.setReg(RiscVCpu.REG_A6, 0L);
         cpu.setReg(RiscVCpu.REG_A0, SbiHandler.SRST_TYPE_SHUTDOWN);
+        cpu.setReg(RiscVCpu.REG_A1, SbiHandler.SRST_REASON_NONE);
         assertEquals(SbiHandler.Action.SHUTDOWN, sbi.handle(cpu));
 
         cpu.setReg(RiscVCpu.REG_A7, SbiHandler.EID_SRST);
         cpu.setReg(RiscVCpu.REG_A6, 0L);
         cpu.setReg(RiscVCpu.REG_A0, SbiHandler.SRST_TYPE_COLD_REBOOT);
+        cpu.setReg(RiscVCpu.REG_A1, SbiHandler.SRST_REASON_SYSTEM_FAILURE);
         assertEquals(SbiHandler.Action.REBOOT, sbi.handle(cpu));
 
         // Legacy shutdown
@@ -1149,11 +1151,15 @@ public class VirtPlatformTest {
 
         cpu.setReg(RiscVCpu.REG_A7, SbiHandler.EID_RFNC);
         cpu.setReg(RiscVCpu.REG_A6, 0L);
+        cpu.setReg(RiscVCpu.REG_A0, 1L);
+        cpu.setReg(RiscVCpu.REG_A1, 0L);
         sbi.handle(cpu);
         assertEquals(SbiHandler.FenceKind.FENCE_I, sbi.consumeLastFenceKind());
 
         cpu.setReg(RiscVCpu.REG_A7, SbiHandler.EID_RFNC);
         cpu.setReg(RiscVCpu.REG_A6, 2L);
+        cpu.setReg(RiscVCpu.REG_A0, 1L);
+        cpu.setReg(RiscVCpu.REG_A1, 0L);
         sbi.handle(cpu);
         assertEquals(SbiHandler.FenceKind.SFENCE_VMA, sbi.consumeLastFenceKind());
 

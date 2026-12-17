@@ -145,7 +145,7 @@ import scala.Option;
 /**
  * OpenComputers {@link Architecture} implementation running a pure-Java 64-bit RISC-V (RV64GC) CPU
  * supporting both the M-mode OpenComputers ECALL syscall ABI and full Supervisor-mode RISC-V Linux
- * (Sv39 MMU, RV64F/D, Host SBI v1.0, QEMU-{@code virt} MMIO devices, and VT100/ANSI GPU console).
+ * (Sv39 MMU, RV64F/D, Host SBI v2.0, QEMU-{@code virt} MMIO devices, and VT100/ANSI GPU console).
  */
 @Architecture.Name(RiscVArchitecture.ARCHITECTURE_NAME)
 public class RiscVArchitecture implements Architecture, OcValueCodec.ValueHandleRegistry {
@@ -2686,7 +2686,7 @@ public class RiscVArchitecture implements Architecture, OcValueCodec.ValueHandle
                 && Long.compareUnsigned(startAddr - ram.getBaseAddress(), ram.getSizeBytes()) < 0)
                 || (pflash0 != null
                     && Long.compareUnsigned(startAddr - pflash0.getBaseAddress(), pflash0.getSize()) < 0);
-            if (startAddr == 0L || !validAddr) {
+            if (startAddr == 0L || (startAddr & 3L) != 0L || !validAddr) {
                 return SbiHandler.SBI_ERR_INVALID_ADDRESS;
             }
             NativeExecutionSession session = nativeSession;
@@ -2779,60 +2779,71 @@ public class RiscVArchitecture implements Architecture, OcValueCodec.ValueHandle
             }
         }
 
+        private void parkSuspendedHart(int hartId) {
+            NativeExecutionSession session = nativeSession;
+            if (session == null || !session.isOpen()) {
+                return;
+            }
+            synchronized (hartLifecycleLock) {
+                if (hartStates[hartId] == NativeCpuBridge.HART_STATE_STARTED) {
+                    hartStates[hartId] = NativeCpuBridge.HART_STATE_SUSPENDED;
+                    session.setHartState(hartId, NativeCpuBridge.HART_STATE_SUSPENDED);
+                }
+            }
+            try {
+                AtomicBoolean stopToken = activeHartStopToken;
+                session.pollHartAsyncSelf(hartId);
+                ClintDevice clintSusp = clint;
+                if (clintSusp != null) {
+                    clintSusp.refreshHartIrqs(hartId);
+                }
+                if (!session.hasHartPendingWakeupIrq(hartId) && !stopAllHartsRequested
+                    && (stopToken == null || !stopToken.get())) {
+                    long parkNanos = (clintSusp != null) ? clintSusp.nextDeadlineNanos(hartId, WFI_MAX_PARK_NANOS)
+                        : WFI_MAX_PARK_NANOS;
+                    parkNanos = capWfiParkNanosForAudio(hartId, parkNanos);
+                    if (parkNanos > 0L) {
+                        parkHartSafely(hartId, parkNanos, stopToken);
+                    }
+                    if (!stopAllHartsRequested && (stopToken == null || !stopToken.get()) && session.isOpen()) {
+                        session.pollHartAsyncSelf(hartId);
+                        ClintDevice clintWake = clint;
+                        if (clintWake != null) {
+                            clintWake.refreshHartIrqs(hartId);
+                        }
+                    }
+                }
+            } finally {
+                synchronized (hartLifecycleLock) {
+                    if (hartStates[hartId] == NativeCpuBridge.HART_STATE_SUSPENDED) {
+                        hartStates[hartId] = NativeCpuBridge.HART_STATE_STARTED;
+                        if (session.isOpen()) {
+                            session.setHartState(hartId, NativeCpuBridge.HART_STATE_STARTED);
+                        }
+                    }
+                }
+            }
+        }
+
         @Override
-        public long hartSuspend(int callingHart, int suspendType, long resumeAddr, long opaque) {
+        public long hartSuspend(int callingHart, long suspendType, long resumeAddr, long opaque) {
             if (callingHart < 0 || callingHart >= numHarts) {
                 return SbiHandler.SBI_ERR_INVALID_PARAM;
             }
-            if ((suspendType & 0x8000_0000) != 0) {
-                // Non-retentive power-down suspend not supported on QEMU virt platform.
+            if (suspendType != SbiHandler.SUSP_SUSPEND_TYPE_RETENTIVE
+                && suspendType != SbiHandler.SUSP_SUSPEND_TYPE_NON_RETENTIVE) {
                 return SbiHandler.SBI_ERR_NOT_SUPPORTED;
             }
-            if (suspendType != 0) {
+            parkSuspendedHart(callingHart);
+            return SbiHandler.SBI_SUCCESS;
+        }
+
+        @Override
+        public long suspSuspend(int callingHart, long suspendType, long resumeAddr, long opaque) {
+            if (callingHart < 0 || callingHart >= numHarts) {
                 return SbiHandler.SBI_ERR_INVALID_PARAM;
             }
-            NativeExecutionSession session = nativeSession;
-            if (session != null && session.isOpen()) {
-                synchronized (hartLifecycleLock) {
-                    if (hartStates[callingHart] == NativeCpuBridge.HART_STATE_STARTED) {
-                        hartStates[callingHart] = NativeCpuBridge.HART_STATE_SUSPENDED;
-                        session.setHartState(callingHart, NativeCpuBridge.HART_STATE_SUSPENDED);
-                    }
-                }
-                try {
-                    AtomicBoolean stopToken = activeHartStopToken;
-                    session.pollHartAsyncSelf(callingHart);
-                    ClintDevice clintSusp = clint;
-                    if (clintSusp != null) {
-                        clintSusp.refreshHartIrqs(callingHart);
-                    }
-                    if (!session.hasHartPendingWakeupIrq(callingHart) && !stopAllHartsRequested
-                        && (stopToken == null || !stopToken.get())) {
-                        long parkNanos = (clintSusp != null) ? clintSusp.nextDeadlineNanos(callingHart, WFI_MAX_PARK_NANOS)
-                            : WFI_MAX_PARK_NANOS;
-                        parkNanos = capWfiParkNanosForAudio(callingHart, parkNanos);
-                        if (parkNanos > 0L) {
-                            parkHartSafely(callingHart, parkNanos, stopToken);
-                        }
-                        if (!stopAllHartsRequested && (stopToken == null || !stopToken.get()) && session.isOpen()) {
-                            session.pollHartAsyncSelf(callingHart);
-                            ClintDevice clintWake = clint;
-                            if (clintWake != null) {
-                                clintWake.refreshHartIrqs(callingHart);
-                            }
-                        }
-                    }
-                } finally {
-                    synchronized (hartLifecycleLock) {
-                        if (hartStates[callingHart] == NativeCpuBridge.HART_STATE_SUSPENDED) {
-                            hartStates[callingHart] = NativeCpuBridge.HART_STATE_STARTED;
-                            if (session.isOpen()) {
-                                session.setHartState(callingHart, NativeCpuBridge.HART_STATE_STARTED);
-                            }
-                        }
-                    }
-                }
-            }
+            parkSuspendedHart(callingHart);
             return SbiHandler.SBI_SUCCESS;
         }
 

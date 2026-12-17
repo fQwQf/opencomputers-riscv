@@ -16,7 +16,7 @@
 ## 核心特性
 
 ### CPU 与虚拟化引擎
-- **完整 64 位 RISC-V 指令集**：完整覆盖 `RV64IMAFDCV`（`314/314` 条 RVV 1.0 向量指令）+ `Zba`/`Zbb`/`Zbs` 位操作扩展 + `Sv39` 三级页表 MMU + M/S/U 特权级 + Host SBI v1.0。
+- **完整 64 位 RISC-V 指令集**：完整覆盖 `RV64IMAFDCV`（`314/314` 条 RVV 1.0 向量指令）+ `Zba`/`Zbb`/`Zbs` 位操作扩展 + `Sv39` 三级页表 MMU + M/S/U 特权级 + Host SBI v2.0（含 BASE/TIME/sPI/RFNC/HSM/SRST/PMU/SUSP/DBCN 及 legacy）。
 - **QEMU `virt` 兼容硬件平台**：内置 SiFive CLINT、PLIC、NS16550A 串口、SiFive Syscon、Goldfish RTC、PCIe ECAM + VirtIO-PCI 1.0、USB xHCI（HID 与大容量存储）以及带启动熵种子的二进制设备树（`.dtb`）自动生成器。
 - **1–8 核 MTTCG SMP**：对称多核 RISC-V 虚拟机运行在独立后台 vCPU 守护线程上，具备亚毫秒级 `WFI` 唤醒能力，零服务器主线程锁争用。
 - **原生加速**：Linux x86-64、Linux AArch64 和 Windows x86-64 均支持 C11 解释器与 JIT。无法加载本机库时自动使用 Java 解释器。

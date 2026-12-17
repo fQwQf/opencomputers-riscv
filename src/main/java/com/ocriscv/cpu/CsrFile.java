@@ -265,7 +265,7 @@ public final class CsrFile {
         if (satpMode == Mmu.SATP_MODE_BARE) {
             this.satp = satpValue & 0x0FFF_FFFF_FFFFL;
         } else if (satpMode == Mmu.SATP_MODE_SV39) {
-            this.satp = (((long) satpMode) << 60) | (satpValue & 0x0FFF_FFFF_FFFFL);
+            this.satp = (((long) satpMode) << 60) | (satpValue & 0x0FFF_FFFF_FFFFL) | (satpValue & 0x0FFF_F000_0000_0000L);
         }
         this.fcsr = (int) (b[NativeCpuBridge.CSR_IDX_FCSR] & 0xFFL);
         this.timeValue = b[NativeCpuBridge.CSR_IDX_TIME_VALUE];
@@ -540,8 +540,8 @@ public final class CsrFile {
         if (mode == Mmu.SATP_MODE_BARE) {
             satp = value & 0x0FFF_FFFF_FFFFL;
         } else if (mode == Mmu.SATP_MODE_SV39) {
-            // ASIDLEN = 0 (bits 59:44 hardwired to 0), 44-bit PPN.
-            satp = (((long) mode) << 60) | (value & 0x0FFF_FFFF_FFFFL);
+            // 16-bit ASID (bits 59:44) + 44-bit PPN.
+            satp = (((long) mode) << 60) | (value & 0x0FFF_FFFF_FFFFL) | (value & 0x0FFF_F000_0000_0000L);
         }
         // Any unsupported mode (e.g. Sv48/Sv57) is ignored per RISC-V WARL rules.
     }

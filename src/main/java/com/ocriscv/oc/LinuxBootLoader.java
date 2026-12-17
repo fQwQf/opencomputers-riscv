@@ -20,7 +20,7 @@ import com.ocriscv.platform.DeviceTreeBuilder;
  * gzipped {@code Image} and EFI zboot {@code "zimg"} containers, {@code vmlinux} ELF64, or
  * {@code vmlinux.gz}), optional initrd/initramfs, and generated Flattened Device Tree
  * ({@code .dtb}) into guest RAM and configures {@link RiscVCpu} for Supervisor-mode boot
- * with Host SBI v1.0 enabled.
+ * with Host SBI v2.0 enabled.
  */
 public final class LinuxBootLoader {
 
