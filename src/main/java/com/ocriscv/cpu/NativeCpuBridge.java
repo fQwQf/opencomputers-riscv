@@ -68,8 +68,8 @@ public final class NativeCpuBridge {
     // Sentinel for clintParams[CLINT_IDX_TICKS_PER_256_INSNS]: live 10 MHz monotonic host wall-clock mtime in C.
     public static final long CLINT_TICKS_WALLCLOCK = -1L;
 
-    // Fixed length and element indices for outMeta[13] populated by runSlice().
-    public static final int OUT_META_LEN = 13;
+    // Fixed length and element indices for outMeta[14] populated by runSlice().
+    public static final int OUT_META_LEN = 14;
     public static final int OUT_IDX_EXIT_CODE = 0;
     public static final int OUT_IDX_STEPS_EXECUTED = 1;
     public static final int OUT_IDX_TRAP_CAUSE = 2;
@@ -83,6 +83,12 @@ public final class NativeCpuBridge {
     public static final int OUT_IDX_STIMECMP = 10;
     public static final int OUT_IDX_SBI_TIMER_ARMED = 11;
     public static final int OUT_IDX_FAST_UART_TX = 12;
+    public static final int OUT_IDX_STATE_DIRTY = 13;
+
+    // Native register-file dirty bits stored in outMeta[OUT_IDX_STATE_DIRTY] (AArch64 selective pull).
+    public static final long STATE_DIRTY_FP = 1L;
+    public static final long STATE_DIRTY_VEC = 2L;
+    public static final long STATE_DIRTY_VALID = 0x8000_0000L;
 
     // Maximum number of sparse 64 KiB PFlash read-array mirror slots (PFlash0 = 0, PFlash1 = 1).
     public static final int MAX_PFLASH_SLOTS = 2;

@@ -226,6 +226,55 @@ public final class CsrFile {
     /** Host-supplied wall/uptime clock (or CLINT mtime) returned by CSR_TIME. */
     private long timeValue;
 
+    /**
+     * Applies a native CSR snapshot in one bulk update while preserving every WARL mask used
+     * by the individual setters.
+     */
+    public void setFromNative(long[] b) {
+        long prevMpp = this.mstatus & MSTATUS_MPP_MASK;
+        long ms = b[NativeCpuBridge.CSR_IDX_MSTATUS];
+        long next = (ms & MSTATUS_WRITE_MASK) | MSTATUS_UXL_64 | MSTATUS_SXL_64;
+        if (((next & MSTATUS_MPP_MASK) >>> MSTATUS_MPP_SHIFT) == 2L) {
+            next = (next & ~MSTATUS_MPP_MASK) | prevMpp;
+        }
+        if ((next & MSTATUS_FS_MASK) == MSTATUS_FS_DIRTY || (next & MSTATUS_VS_MASK) == MSTATUS_VS_DIRTY) {
+            next |= MSTATUS_SD;
+        }
+        this.mstatus = next;
+        this.misa = b[NativeCpuBridge.CSR_IDX_MISA];
+        this.medeleg = b[NativeCpuBridge.CSR_IDX_MEDELEG] & ~(1L << TrapException.CAUSE_ECALL_M);
+        this.mideleg = b[NativeCpuBridge.CSR_IDX_MIDELEG] & MIP_S_MASK;
+        this.mie = b[NativeCpuBridge.CSR_IDX_MIE] & MIP_ALL_MASK;
+        this.mtvec = b[NativeCpuBridge.CSR_IDX_MTVEC] & ~2L;
+        this.mcounteren = b[NativeCpuBridge.CSR_IDX_MCOUNTEREN] & 0x7L;
+        this.mscratch = b[NativeCpuBridge.CSR_IDX_MSCRATCH];
+        this.mepc = b[NativeCpuBridge.CSR_IDX_MEPC] & ~1L;
+        this.mcause = b[NativeCpuBridge.CSR_IDX_MCAUSE];
+        this.mtval = b[NativeCpuBridge.CSR_IDX_MTVAL];
+        this.mip = b[NativeCpuBridge.CSR_IDX_MIP] & MIP_ALL_MASK;
+        this.mcycle = b[NativeCpuBridge.CSR_IDX_MCYCLE];
+        this.minstret = b[NativeCpuBridge.CSR_IDX_MINSTRET];
+        this.stvec = b[NativeCpuBridge.CSR_IDX_STVEC] & ~2L;
+        this.scounteren = b[NativeCpuBridge.CSR_IDX_SCOUNTEREN] & 0x7L;
+        this.sscratch = b[NativeCpuBridge.CSR_IDX_SSCRATCH];
+        this.sepc = b[NativeCpuBridge.CSR_IDX_SEPC] & ~1L;
+        this.scause = b[NativeCpuBridge.CSR_IDX_SCAUSE];
+        this.stval = b[NativeCpuBridge.CSR_IDX_STVAL];
+        long satpValue = b[NativeCpuBridge.CSR_IDX_SATP];
+        int satpMode = (int) ((satpValue >>> 60) & 0xFL);
+        if (satpMode == Mmu.SATP_MODE_BARE) {
+            this.satp = satpValue & 0x0FFF_FFFF_FFFFL;
+        } else if (satpMode == Mmu.SATP_MODE_SV39) {
+            this.satp = (((long) satpMode) << 60) | (satpValue & 0x0FFF_FFFF_FFFFL);
+        }
+        this.fcsr = (int) (b[NativeCpuBridge.CSR_IDX_FCSR] & 0xFFL);
+        this.timeValue = b[NativeCpuBridge.CSR_IDX_TIME_VALUE];
+        this.vstart = b[NativeCpuBridge.CSR_IDX_VSTART] & 0xFFFFL;
+        this.vcsr = (int) (b[NativeCpuBridge.CSR_IDX_VCSR] & 0x7L);
+        this.vl = b[NativeCpuBridge.CSR_IDX_VL];
+        this.vtype = b[NativeCpuBridge.CSR_IDX_VTYPE];
+    }
+
     public void reset() {
         misa = MISA_RV64IMAC;
         mstatus = DEFAULT_MSTATUS;

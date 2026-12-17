@@ -34,6 +34,10 @@ public final class VectorUnit {
         vregs[index & (VREG_LONGS - 1)] = value;
     }
 
+    public void setRawLongs(long[] src) {
+        System.arraycopy(src, 0, vregs, 0, VREG_LONGS);
+    }
+
     public void save(NBTTagCompound nbt) {
         for (int i = 0; i < VREG_LONGS; i++) {
             if (vregs[i] != 0L) {

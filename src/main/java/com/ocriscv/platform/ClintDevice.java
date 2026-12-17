@@ -63,6 +63,7 @@ public final class ClintDevice implements MmioDevice {
     private final CsrFile[] attachedCsrs;
 
     private volatile long mtime;
+    private volatile long stateVersion = 1L;
     private long lastWallClockNanos = Long.MIN_VALUE;
     private long wallRemainderNanos;
     private long wallDebtTicks;
@@ -96,6 +97,11 @@ public final class ClintDevice implements MmioDevice {
 
     public void setLiveClockProvider(LiveClockProvider provider) {
         this.liveClockProvider = provider;
+        stateVersion++;
+    }
+
+    public long getStateVersion() {
+        return stateVersion;
     }
 
     @Override
@@ -118,6 +124,7 @@ public final class ClintDevice implements MmioDevice {
             long live = provider.getLiveMtime();
             if (live >= 0L && Long.compareUnsigned(live, mtime) > 0) {
                 mtime = live;
+                stateVersion++;
             }
         }
         return mtime;
@@ -132,9 +139,24 @@ public final class ClintDevice implements MmioDevice {
             return;
         }
         attachedCsrs[hartId] = csrs;
+        stateVersion++;
         if (csrs != null) {
             syncHartCsrsLocked(hartId, csrs, false);
         }
+    }
+
+    /**
+     * Packs the native slice parameters in one synchronized read so per-slice batching avoids
+     * five separate monitor acquisitions.
+     */
+    public synchronized void fillNativeParams(int hartId, long[] out, long ticksParam) {
+        out[0] = refreshMtimeLocked();
+        boolean valid = isValidHart(hartId);
+        out[1] = valid ? mtimecmp[hartId] : -1L;
+        out[2] = valid ? stimecmp[hartId] : -1L;
+        out[3] = (valid && sbiTimerArmed[hartId]) ? 1L : 0L;
+        out[4] = valid ? (msip[hartId] & 1L) : 0L;
+        out[5] = ticksParam;
     }
 
     public synchronized long getMtime() {
@@ -188,7 +210,71 @@ public final class ClintDevice implements MmioDevice {
     public synchronized void syncMtimeFloor(long newMtime) {
         if (Long.compareUnsigned(newMtime, mtime) > 0) {
             mtime = newMtime;
+            stateVersion++;
         }
+    }
+
+    /**
+     * Fast single-hart mtime merge for the common native budget-exit path: the pulled CSR snapshot
+     * already reflects native timer pending bits, so only the CLINT mtime and CSR time value need
+     * updating. Returns {@code false} when the timestamp moved backwards and the full sync path
+     * must restore monotonic/IRQ state.
+     */
+    public synchronized boolean syncMtimeFastFromNative(int hartId, long newMtime, CsrFile csrs) {
+        refreshMtimeLocked();
+        long delta = newMtime - mtime;
+        if (delta < 0L) {
+            return false;
+        }
+        if (delta > 0L && !NativeCpuBridge.isAsyncIoTimeHeld()) {
+            mtime += delta;
+        }
+        if (isValidHart(hartId) && csrs != null) {
+            attachedCsrs[hartId] = csrs;
+        }
+        if (csrs != null) {
+            csrs.setTimeValue(mtime);
+        }
+        stateVersion++;
+        return true;
+    }
+
+    /**
+     * Merges the native slice's final mtime back into CLINT/CSR state in a single monitor
+     * acquisition, preserving the exact {@link #tickHart} / mtime write behavior.
+     */
+    public synchronized void syncMtimeFromNative(int hartId, long newMtime, CsrFile csrs) {
+        refreshMtimeLocked();
+        long delta = newMtime - mtime;
+        if (delta >= 0L) {
+            if (delta > 0L && !NativeCpuBridge.isAsyncIoTimeHeld()) {
+                mtime += delta;
+            }
+            if (isValidHart(hartId) && csrs != null) {
+                attachedCsrs[hartId] = csrs;
+            }
+            if (delta > 0L) {
+                for (int h = 0; h < numHarts; h++) {
+                    CsrFile target = (h == hartId && csrs != null) ? csrs : attachedCsrs[h];
+                    syncHartCsrsLocked(h, target, false);
+                }
+            } else if (isValidHart(hartId)) {
+                syncHartCsrsLocked(hartId, csrs != null ? csrs : attachedCsrs[hartId], false);
+            }
+        } else {
+            mtime = newMtime;
+            resetWallClock();
+            for (int h = 0; h < numHarts; h++) {
+                syncHartCsrsLocked(h, attachedCsrs[h], true);
+            }
+            if (isValidHart(hartId) && csrs != null) {
+                attachedCsrs[hartId] = csrs;
+            }
+            if (isValidHart(hartId)) {
+                syncHartCsrsLocked(hartId, csrs != null ? csrs : attachedCsrs[hartId], false);
+            }
+        }
+        stateVersion++;
     }
 
     /**
@@ -268,6 +354,7 @@ public final class ClintDevice implements MmioDevice {
         } else if (isValidHart(hartId)) {
             syncHartCsrsLocked(hartId, csrs != null ? csrs : attachedCsrs[hartId], false);
         }
+        stateVersion++;
     }
 
     /**
@@ -400,6 +487,7 @@ public final class ClintDevice implements MmioDevice {
         if (listener != null) {
             listener.onHartIrq(hartId, fired ? CsrFile.MIP_STIP : 0L, fired ? 0L : CsrFile.MIP_STIP);
         }
+        stateVersion++;
     }
 
     /** Updates native-owned SBI timer state without raising or clearing IRQ lines. */
@@ -409,6 +497,7 @@ public final class ClintDevice implements MmioDevice {
         }
         this.stimecmp[hartId] = stimecmpValue;
         this.sbiTimerArmed[hartId] = armed;
+        stateVersion++;
     }
 
     public synchronized void setMsip(int val, CsrFile csrs) {
@@ -436,6 +525,7 @@ public final class ClintDevice implements MmioDevice {
         if (listener != null) {
             listener.onHartIrq(hartId, masked != 0 ? CsrFile.MIP_MSIP : 0L, masked != 0 ? 0L : CsrFile.MIP_MSIP);
         }
+        stateVersion++;
     }
 
     public synchronized void setSbiIpi(boolean pending, CsrFile csrs) {
@@ -462,6 +552,7 @@ public final class ClintDevice implements MmioDevice {
         if (listener != null) {
             listener.onHartIrq(hartId, pending ? CsrFile.MIP_SSIP : 0L, pending ? 0L : CsrFile.MIP_SSIP);
         }
+        stateVersion++;
     }
 
     private void syncHartCsrsLocked(int hartId, CsrFile csrs, boolean notifyWake) {
@@ -578,6 +669,7 @@ public final class ClintDevice implements MmioDevice {
         if (offset >= MSIP_OFFSET && offset < MSIP_OFFSET + (long) numHarts * 4L && (offset & 3L) == 0L) {
             int hartId = (int) ((offset - MSIP_OFFSET) >>> 2);
             msip[hartId] = value & 1;
+            stateVersion++;
             syncHartCsrsLocked(hartId, attachedCsrs[hartId], true);
             return;
         }
@@ -589,18 +681,21 @@ public final class ClintDevice implements MmioDevice {
             } else {
                 mtimecmp[hartId] = (mtimecmp[hartId] & 0x0000_0000_FFFF_FFFFL) | ((value & 0xFFFF_FFFFL) << 32);
             }
+            stateVersion++;
             refreshMtimeLocked();
             syncHartCsrsLocked(hartId, attachedCsrs[hartId], true);
             return;
         }
         if (offset == MTIME_OFFSET) {
             mtime = (mtime & 0xFFFF_FFFF_0000_0000L) | (value & 0xFFFF_FFFFL);
+            stateVersion++;
             resetWallClock();
             for (int h = 0; h < numHarts; h++) {
                 syncHartCsrsLocked(h, attachedCsrs[h], true);
             }
         } else if (offset == MTIME_OFFSET + 4L) {
             mtime = (mtime & 0x0000_0000_FFFF_FFFFL) | ((value & 0xFFFF_FFFFL) << 32);
+            stateVersion++;
             resetWallClock();
             for (int h = 0; h < numHarts; h++) {
                 syncHartCsrsLocked(h, attachedCsrs[h], true);
@@ -613,18 +708,21 @@ public final class ClintDevice implements MmioDevice {
         if (offset >= MSIP_OFFSET && offset < MSIP_OFFSET + (long) numHarts * 4L && (offset & 3L) == 0L) {
             int hartId = (int) ((offset - MSIP_OFFSET) >>> 2);
             msip[hartId] = (int) (value & 1L);
+            stateVersion++;
             syncHartCsrsLocked(hartId, attachedCsrs[hartId], true);
             return;
         }
         if (offset >= MTIMECMP_OFFSET && offset < MTIMECMP_OFFSET + (long) numHarts * 8L && (offset & 7L) == 0L) {
             int hartId = (int) ((offset - MTIMECMP_OFFSET) >>> 3);
             mtimecmp[hartId] = value;
+            stateVersion++;
             refreshMtimeLocked();
             syncHartCsrsLocked(hartId, attachedCsrs[hartId], true);
             return;
         }
         if (offset == MTIME_OFFSET) {
             mtime = value;
+            stateVersion++;
             resetWallClock();
             for (int h = 0; h < numHarts; h++) {
                 syncHartCsrsLocked(h, attachedCsrs[h], true);
@@ -647,6 +745,7 @@ public final class ClintDevice implements MmioDevice {
                 attachedCsrs[h].clearMipBits(CsrFile.MIP_MSIP | CsrFile.MIP_MTIP | CsrFile.MIP_STIP | CsrFile.MIP_SSIP);
             }
         }
+        stateVersion++;
     }
 
     @Override
@@ -724,5 +823,6 @@ public final class ClintDevice implements MmioDevice {
                 }
             }
         }
+        stateVersion++;
     }
 }

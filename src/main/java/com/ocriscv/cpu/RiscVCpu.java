@@ -170,6 +170,11 @@ public final class RiscVCpu {
         }
     }
 
+    /** Copies guest x1..x31 from a native snapshot buffer indexed by GPR number. */
+    public void setRegsFromNative(long[] src) {
+        System.arraycopy(src, 1, regs, 1, 31);
+    }
+
     public TrapException getLastUnhandledTrap() {
         return lastUnhandledTrap;
     }

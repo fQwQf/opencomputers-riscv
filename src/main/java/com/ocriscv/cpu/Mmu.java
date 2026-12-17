@@ -36,14 +36,20 @@ public final class Mmu {
         STORE
     }
 
-    private final boolean[] tlbValid = new boolean[TLB_SIZE];
+    private final int[] tlbGen = new int[TLB_SIZE];
+    private int tlbGeneration = 1;
     private final long[] tlbSatp = new long[TLB_SIZE];
     private final long[] tlbVpn = new long[TLB_SIZE];
     private final long[] tlbPpn = new long[TLB_SIZE];
     private final int[] tlbFlags = new int[TLB_SIZE];
 
     public void flushTlb() {
-        Arrays.fill(tlbValid, false);
+        int next = tlbGeneration + 1;
+        if (next == 0) {
+            Arrays.fill(tlbGen, 0);
+            next = 1;
+        }
+        tlbGeneration = next;
     }
 
     /**
@@ -76,7 +82,7 @@ public final class Mmu {
 
         long vpn = va >>> 12;
         int idx = (int) (vpn & TLB_MASK);
-        if (tlbValid[idx] && tlbVpn[idx] == vpn && tlbSatp[idx] == satp) {
+        if (tlbGen[idx] == tlbGeneration && tlbVpn[idx] == vpn && tlbSatp[idx] == satp) {
             if (checkPermissions(tlbFlags[idx], type, effPriv, mstatus)) {
                 return (tlbPpn[idx] << 12) | (va & 0xFFFL);
             }
@@ -143,7 +149,7 @@ public final class Mmu {
                 resolvedPpn = (ppn & ~0x3_FFFFL) | (vpn & 0x3_FFFFL);
             }
 
-            tlbValid[tlbIdx] = true;
+            tlbGen[tlbIdx] = tlbGeneration;
             tlbSatp[tlbIdx] = satp;
             tlbVpn[tlbIdx] = vpn;
             tlbPpn[tlbIdx] = resolvedPpn;

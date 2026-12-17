@@ -73,6 +73,7 @@ public final class PlicDevice implements MmioDevice {
     private long irqLevels;
     private long irqPending;
     private long irqClaimed;
+    private volatile long stateVersion = 1L;
 
     private volatile HartWakeListener wakeListener;
 
@@ -102,6 +103,10 @@ public final class PlicDevice implements MmioDevice {
         this.wakeListener = listener;
     }
 
+    public long getStateVersion() {
+        return stateVersion;
+    }
+
     @Override
     public long getBaseAddress() {
         return BASE_ADDR;
@@ -121,6 +126,7 @@ public final class PlicDevice implements MmioDevice {
             return;
         }
         attachedCsrs[hartId] = csrs;
+        stateVersion++;
         if (csrs != null) {
             updateHartCsrsLocked(hartId, csrs, false);
         }
@@ -134,6 +140,8 @@ public final class PlicDevice implements MmioDevice {
             return;
         }
         long bit = 1L << irq;
+        long oldLevels = irqLevels;
+        long oldPending = irqPending;
         if (high) {
             irqLevels |= bit;
             if ((irqClaimed & bit) == 0L) {
@@ -142,6 +150,9 @@ public final class PlicDevice implements MmioDevice {
         } else {
             irqLevels &= ~bit;
             irqPending &= ~bit;
+        }
+        if (irqLevels != oldLevels || irqPending != oldPending) {
+            stateVersion++;
         }
         updateAllHartsLocked(high);
     }
@@ -201,6 +212,7 @@ public final class PlicDevice implements MmioDevice {
             long bit = 1L << irq;
             irqPending &= ~bit;
             irqClaimed |= bit;
+            stateVersion++;
             updateAllHartsLocked(false);
         }
         return irq;
@@ -211,10 +223,15 @@ public final class PlicDevice implements MmioDevice {
             return;
         }
         long bit = 1L << irq;
+        long oldClaimed = irqClaimed;
+        long oldPending = irqPending;
         irqClaimed &= ~bit;
         boolean reasserted = (irqLevels & bit) != 0L;
         if (reasserted) {
             irqPending |= bit;
+        }
+        if (irqClaimed != oldClaimed || irqPending != oldPending) {
+            stateVersion++;
         }
         updateAllHartsLocked(reasserted);
     }
@@ -349,7 +366,10 @@ public final class PlicDevice implements MmioDevice {
         if (offset >= PRIORITY_BASE && offset < PRIORITY_BASE + (long) NUM_SOURCES * 4L && (offset & 3L) == 0L) {
             int irq = (int) (offset >>> 2);
             if (irq > 0) {
-                priorities[irq] = value;
+                if (priorities[irq] != value) {
+                    priorities[irq] = value;
+                    stateVersion++;
+                }
                 updateAllHartsLocked(false);
             }
             return;
@@ -360,10 +380,14 @@ public final class PlicDevice implements MmioDevice {
             long sub = rel % ENABLE_CONTEXT_STRIDE;
             if (sub == 0L || sub == 4L) {
                 long word = value & 0xFFFF_FFFFL;
+                long oldEnable = enables[ctx];
                 if (sub == 4L) {
-                    enables[ctx] = (enables[ctx] & 0x0000_0000_FFFF_FFFFL) | (word << 32);
+                    enables[ctx] = (oldEnable & 0x0000_0000_FFFF_FFFFL) | (word << 32);
                 } else {
-                    enables[ctx] = (enables[ctx] & 0xFFFF_FFFF_0000_0000L) | (word & ~1L);
+                    enables[ctx] = (oldEnable & 0xFFFF_FFFF_0000_0000L) | (word & ~1L);
+                }
+                if (enables[ctx] != oldEnable) {
+                    stateVersion++;
                 }
                 int hartId = ctx >>> 1;
                 updateHartCsrsLocked(hartId, attachedCsrs[hartId], false);
@@ -375,7 +399,10 @@ public final class PlicDevice implements MmioDevice {
             int ctx = (int) (rel / CONTEXT_STRIDE);
             long sub = rel % CONTEXT_STRIDE;
             if (sub == 0L) {
-                thresholds[ctx] = value;
+                if (thresholds[ctx] != value) {
+                    thresholds[ctx] = value;
+                    stateVersion++;
+                }
                 int hartId = ctx >>> 1;
                 updateHartCsrsLocked(hartId, attachedCsrs[hartId], false);
             } else if (sub == 4L) {
@@ -405,6 +432,7 @@ public final class PlicDevice implements MmioDevice {
                 attachedCsrs[h].clearMipBits(CsrFile.MIP_MEIP | CsrFile.MIP_SEIP);
             }
         }
+        stateVersion++;
     }
 
     @Override
@@ -459,6 +487,7 @@ public final class PlicDevice implements MmioDevice {
         irqLevels = combineWords(nbt.getInteger(NBT_LEVELS), nbt.getInteger(NBT_LEVELS_HI));
         irqPending = combineWords(nbt.getInteger(NBT_PENDING), nbt.getInteger(NBT_PENDING_HI));
         irqClaimed = combineWords(nbt.getInteger(NBT_CLAIMED), nbt.getInteger(NBT_CLAIMED_HI));
+        stateVersion++;
         updateAllHartsLocked(false);
     }
 

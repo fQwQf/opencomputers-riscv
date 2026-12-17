@@ -38,6 +38,10 @@ public final class FpUnit {
         fregs[index & 31] = bits;
     }
 
+    public void setRawRegs(long[] src) {
+        System.arraycopy(src, 0, fregs, 0, 32);
+    }
+
     public float getFloat(int index) {
         return unboxFloat(fregs[index & 31]);
     }
