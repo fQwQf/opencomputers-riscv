@@ -10,6 +10,7 @@ import com.ocriscv.platform.PFlashCfi01Device;
 import com.ocriscv.platform.PhysicalBus;
 import com.ocriscv.platform.PlicDevice;
 import com.ocriscv.platform.SysconDevice;
+import com.ocriscv.platform.Uart16550Device;
 
 /**
  * Manages the lifetime of a single native {@code rv64_cpu_t} execution context and bridges
@@ -93,10 +94,16 @@ public final class NativeExecutionSession implements AutoCloseable {
         final long[] csrsBuf = new long[NativeCpuBridge.CSR_ARRAY_LEN];
         final long[] clintParams = new long[NativeCpuBridge.CLINT_PARAMS_LEN];
         final long[] outMeta = new long[NativeCpuBridge.OUT_META_LEN];
+        boolean fastUartDrainNeeded;
     }
 
     // Per-hart reusable scratch buffers so concurrent MTTCG hart threads have zero allocation and zero contention.
     private final HartScratch[] hartScratch;
+    private volatile MemoryBus fastUartBus;
+    private volatile Uart16550Device fastUart;
+    private volatile long fastUartVersion = -1L;
+    private volatile boolean fastUartUnavailable;
+    private final byte[] fastUartDrainBuf = new byte[4096];
 
     public NativeExecutionSession(long ramBase, long ramSize) {
         this(ramBase, ramSize, 1);
@@ -1213,6 +1220,7 @@ public final class NativeExecutionSession implements AutoCloseable {
                     finalExitCode = NativeCpuBridge.EXIT_BUDGET;
                     break;
                 }
+                syncFastUartLocked(bus, h);
                 exitCode = NativeCpuBridge.runHartSlice(h, hartId, remaining, activeClintParams, outMeta);
             } finally {
                 handleGuard.lock.readLock()
@@ -1221,6 +1229,13 @@ public final class NativeExecutionSession implements AutoCloseable {
             int sliceSteps = (int) outMeta[NativeCpuBridge.OUT_IDX_STEPS_EXECUTED];
             if (sliceSteps < 0) {
                 sliceSteps = 0;
+            }
+            if (clint != null && outMeta[NativeCpuBridge.OUT_IDX_TIMER_VALID] != 0L) {
+                clint.syncSbiTimerFromNative(hartId, outMeta[NativeCpuBridge.OUT_IDX_STIMECMP],
+                    outMeta[NativeCpuBridge.OUT_IDX_SBI_TIMER_ARMED] != 0L);
+            }
+            if (outMeta[NativeCpuBridge.OUT_IDX_FAST_UART_TX] != 0L) {
+                sc.fastUartDrainNeeded = true;
             }
             totalSteps += sliceSteps;
             remaining -= sliceSteps;
@@ -1386,7 +1401,65 @@ public final class NativeExecutionSession implements AutoCloseable {
             updateHartMipBits(hartId, plicPending, plicClear);
         }
 
+        if (sc.fastUartDrainNeeded && isOpen()) {
+            sc.fastUartDrainNeeded = false;
+            Uart16550Device uart = fastUart;
+            if (uart != null) {
+                handleGuard.lock.readLock()
+                    .lock();
+                try {
+                    long h = handleGuard.handle;
+                    if (h != 0L) {
+                        try {
+                            int n;
+                            while ((n = NativeCpuBridge.drainFastUart(h, fastUartDrainBuf)) > 0) {
+                                uart.writeTxBytes(fastUartDrainBuf, 0, n);
+                            }
+                        } catch (LinkageError e) {
+                            fastUartUnavailable = true;
+                        }
+                    }
+                } finally {
+                    handleGuard.lock.readLock()
+                        .unlock();
+                }
+            }
+        }
+
         return new SliceResult(finalExitCode, totalSteps, finalTrapCause, finalTrapTval);
+    }
+
+    private void syncFastUartLocked(MemoryBus bus, long h) {
+        if (bus != fastUartBus) {
+            fastUartBus = bus;
+            fastUart = null;
+            fastUartVersion = -1L;
+            if (bus instanceof PhysicalBus) {
+                List<MmioDevice> devices = ((PhysicalBus) bus).getDevices();
+                for (int i = 0; i < devices.size(); i++) {
+                    MmioDevice dev = devices.get(i);
+                    if (dev instanceof Uart16550Device) {
+                        fastUart = (Uart16550Device) dev;
+                        break;
+                    }
+                }
+            }
+        }
+        Uart16550Device uart = fastUart;
+        if (uart == null || fastUartUnavailable) {
+            return;
+        }
+        long version = uart.getStateVersion();
+        if (version != fastUartVersion) {
+            try {
+                NativeCpuBridge.configureFastUart(h, uart.getBaseAddress(), uart.isFastTxSafe(), uart.hasRxData());
+            } catch (LinkageError e) {
+                // Older native libraries (e.g. the Windows DLL) lack the optional fast-UART bridge.
+                fastUartUnavailable = true;
+                return;
+            }
+            fastUartVersion = version;
+        }
     }
 
     private static SysconDevice findSyscon(MemoryBus bus) {

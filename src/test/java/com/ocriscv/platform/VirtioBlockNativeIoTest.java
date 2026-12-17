@@ -2,6 +2,8 @@ package com.ocriscv.platform;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import com.ocriscv.cpu.NativeCpuBridge;
@@ -59,6 +61,40 @@ public class VirtioBlockNativeIoTest {
                 session.close();
             }
         } finally {
+            Files.deleteIfExists(tmp.toPath());
+        }
+    }
+
+    @Test
+    public void nativeFlushAndAsyncIoTimeHold() throws Exception {
+        File tmp = Files.createTempFile("ocriscv-vblk-flush", ".img").toFile();
+        NativeExecutionSession session = new NativeExecutionSession(RamMemory.RAM_BASE, 1 << 20);
+        RamMemory ram = new RamMemory(RamMemory.RAM_BASE, 1 << 20);
+        ram.attachNativeSession(session);
+        try (VirtioBlockDevice.FileBlockBackend backend =
+                 new VirtioBlockDevice.FileBlockBackend(tmp, false, 1 << 20)) {
+            byte[] payload = new byte[4096];
+            for (int i = 0; i < payload.length; i++) {
+                payload[i] = (byte) (i * 13 + 7);
+            }
+            backend.write(0L, payload, 0, payload.length);
+            assertEquals(0, NativeCpuBridge.virtioBlockFlush(tmp.getPath()));
+
+            ClintDevice clint = new ClintDevice();
+            long before = clint.getMtime();
+            Object token = ram.beginAsyncIoTimeHold();
+            assertNotNull(token);
+            assertTrue(NativeCpuBridge.isAsyncIoTimeHeld());
+            clint.tick(10_000L, null);
+            assertEquals("instruction-driven CLINT time must freeze during async host I/O",
+                before, clint.getMtime());
+            ram.endAsyncIoTimeHold(token);
+            assertFalse(NativeCpuBridge.isAsyncIoTimeHeld());
+            clint.tick(10_000L, null);
+            assertEquals(before + 10_000L, clint.getMtime());
+        } finally {
+            ram.detachNativeHandle();
+            session.close();
             Files.deleteIfExists(tmp.toPath());
         }
     }

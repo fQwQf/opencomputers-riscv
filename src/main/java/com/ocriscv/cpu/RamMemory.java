@@ -181,6 +181,54 @@ public final class RamMemory {
     }
 
     /**
+     * Freezes instruction-driven guest CLINT time while an asynchronous host I/O operation
+     * overlaps guest execution. Returns an opaque guard token to pass to
+     * {@link #endAsyncIoTimeHold(Object)}, or {@code null} if RAM is not native-backed.
+     */
+    public Object beginAsyncIoTimeHold() {
+        NativeExecutionSession.HandleGuard guard = this.nativeGuard;
+        if (guard == null) {
+            return null;
+        }
+        guard.lock.readLock()
+            .lock();
+        try {
+            long h = guard.handle;
+            if (h == 0L) {
+                return null;
+            }
+            NativeCpuBridge.beginAsyncIoTimeHold(h);
+            NativeCpuBridge.noteAsyncIoTimeHoldBegin();
+            return guard;
+        } finally {
+            guard.lock.readLock()
+                .unlock();
+        }
+    }
+
+    public void endAsyncIoTimeHold(Object token) {
+        if (!(token instanceof NativeExecutionSession.HandleGuard)) {
+            return;
+        }
+        NativeExecutionSession.HandleGuard guard = (NativeExecutionSession.HandleGuard) token;
+        try {
+            guard.lock.readLock()
+                .lock();
+            try {
+                long h = guard.handle;
+                if (h != 0L) {
+                    NativeCpuBridge.endAsyncIoTimeHold(h);
+                }
+            } finally {
+                guard.lock.readLock()
+                    .unlock();
+            }
+        } finally {
+            NativeCpuBridge.noteAsyncIoTimeHoldEnd();
+        }
+    }
+
+    /**
      * Detaches any attached native RAM handle, reverting to pure-Java sparse backing storage.
      */
     public void detachNativeHandle() {

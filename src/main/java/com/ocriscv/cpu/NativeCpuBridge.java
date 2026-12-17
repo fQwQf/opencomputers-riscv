@@ -1,5 +1,7 @@
 package com.ocriscv.cpu;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * Low-level JNI bridge to the native C11 RV64GC CPU, Sv39 MMU/TLB, and sparse 64 KiB paged RAM engine.
  *
@@ -66,8 +68,8 @@ public final class NativeCpuBridge {
     // Sentinel for clintParams[CLINT_IDX_TICKS_PER_256_INSNS]: live 10 MHz monotonic host wall-clock mtime in C.
     public static final long CLINT_TICKS_WALLCLOCK = -1L;
 
-    // Fixed length and element indices for outMeta[9] populated by runSlice().
-    public static final int OUT_META_LEN = 9;
+    // Fixed length and element indices for outMeta[13] populated by runSlice().
+    public static final int OUT_META_LEN = 13;
     public static final int OUT_IDX_EXIT_CODE = 0;
     public static final int OUT_IDX_STEPS_EXECUTED = 1;
     public static final int OUT_IDX_TRAP_CAUSE = 2;
@@ -77,6 +79,10 @@ public final class NativeCpuBridge {
     public static final int OUT_IDX_MMIO_WRITE_VAL = 6;
     public static final int OUT_IDX_NEW_MTIME = 7;
     public static final int OUT_IDX_MIP = 8;
+    public static final int OUT_IDX_TIMER_VALID = 9;
+    public static final int OUT_IDX_STIMECMP = 10;
+    public static final int OUT_IDX_SBI_TIMER_ARMED = 11;
+    public static final int OUT_IDX_FAST_UART_TX = 12;
 
     // Maximum number of sparse 64 KiB PFlash read-array mirror slots (PFlash0 = 0, PFlash1 = 1).
     public static final int MAX_PFLASH_SLOTS = 2;
@@ -156,6 +162,8 @@ public final class NativeCpuBridge {
 
     public static native int virtioBlockWrite(long handle, long guestAddr, int len, long fileOffset,
         String path, boolean readOnly);
+
+    public static native int virtioBlockFlush(String path);
 
     public static native void virtioBlockClose(String path);
 
@@ -237,6 +245,28 @@ public final class NativeCpuBridge {
     public static native void syncMachineClintAnchor(long handle, long anchorMtime, boolean liveWallclock);
 
     public static native long getMachineLiveMtime(long handle);
+
+    public static native void beginAsyncIoTimeHold(long handle);
+
+    public static native void endAsyncIoTimeHold(long handle);
+
+    public static native void configureFastUart(long handle, long baseAddr, boolean txSafe, boolean rxPending);
+
+    public static native int drainFastUart(long handle, byte[] out);
+
+    private static final AtomicInteger ASYNC_IO_TIME_HOLDS = new AtomicInteger();
+
+    public static void noteAsyncIoTimeHoldBegin() {
+        ASYNC_IO_TIME_HOLDS.incrementAndGet();
+    }
+
+    public static void noteAsyncIoTimeHoldEnd() {
+        ASYNC_IO_TIME_HOLDS.updateAndGet(v -> v > 0 ? v - 1 : 0);
+    }
+
+    public static boolean isAsyncIoTimeHeld() {
+        return ASYNC_IO_TIME_HOLDS.get() > 0;
+    }
 
     // Dynamic binary translation (JIT) control & telemetry
     public static native void setJitEnabled(long handle, boolean enabled);

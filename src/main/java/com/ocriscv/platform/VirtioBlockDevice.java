@@ -7,6 +7,9 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.lang.invoke.VarHandle;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import net.minecraft.nbt.NBTTagCompound;
 
@@ -94,6 +97,14 @@ public final class VirtioBlockDevice implements MmioDevice {
     public static final int MAX_SEG_COUNT = QUEUE_NUM_MAX - 2;
     private static final int DMA_CHUNK_SIZE = 64 * 1024;
     private static final int MAX_REUSABLE_DMA_BYTES = DMA_CHUNK_SIZE;
+    private static final int ASYNC_FLUSH_SENTINEL = Integer.MIN_VALUE;
+    private static final ExecutorService ASYNC_FLUSH_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ocriscv-vblk-flush");
+        t.setDaemon(true);
+        return t;
+    });
+    private boolean asyncFlushInFlight;
+    private long asyncFlushGeneration;
 
     private static final String NBT_STATUS = "vblkStatus";
     private static final String NBT_DEV_FEAT_SEL = "vblkDevFeatSel";
@@ -222,6 +233,15 @@ public final class VirtioBlockDevice implements MmioDevice {
         @Override
         public synchronized void flush() throws IOException {
             if (!readOnly) {
+                if (NATIVE_DIRECT_IO) {
+                    try {
+                        if (NativeCpuBridge.virtioBlockFlush(file.getPath()) == 0) {
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                        // Fall back to RandomAccessFile sync when the native library/filesystem is unavailable.
+                    }
+                }
                 raf.getFD()
                     .sync();
             }
@@ -406,6 +426,7 @@ public final class VirtioBlockDevice implements MmioDevice {
     public synchronized void setBackend(BlockBackend backend) {
         this.backend = backend;
         this.detached = (backend == null);
+        this.asyncFlushGeneration++;
         this.configGeneration++;
     }
 
@@ -434,6 +455,7 @@ public final class VirtioBlockDevice implements MmioDevice {
         BlockBackend prev = this.backend;
         this.backend = null;
         this.detached = true;
+        this.asyncFlushGeneration++;
         this.configGeneration++;
         this.interruptStatus |= 2; // VIRTIO_MMIO_INT_CONFIG
         if (drainQueueNow) {
@@ -736,7 +758,87 @@ public final class VirtioBlockDevice implements MmioDevice {
         write32(offset + 4L, (int) (value >>> 32));
     }
 
-    private void processQueue() {
+    private boolean canAsyncFlush() {
+        return NATIVE_DIRECT_IO && backend instanceof FileBlockBackend
+            && ram != null && ram.getNativeHandle() != 0L;
+    }
+
+    private void beginAsyncFlush(int headIdx, long statusAddr) {
+        final BlockBackend flushBackend = backend;
+        final RamMemory ramRef = ram;
+        final long generation = asyncFlushGeneration;
+        final Object timeHold = ramRef != null ? ramRef.beginAsyncIoTimeHold() : null;
+        asyncFlushInFlight = true;
+        try {
+            ASYNC_FLUSH_EXECUTOR.execute(() -> {
+                int status = VIRTIO_BLK_S_OK;
+                try {
+                    try {
+                        if (flushBackend != null) {
+                            flushBackend.flush();
+                        }
+                    } catch (IOException | RuntimeException e) {
+                        status = VIRTIO_BLK_S_IOERR;
+                    }
+                    synchronized (VirtioBlockDevice.this) {
+                        if (generation == asyncFlushGeneration && queueUsed != 0L && queueNum > 0) {
+                            try {
+                                ramRef.write8(statusAddr, status);
+                                int usedSlot = lastUsedIdx % queueNum;
+                                long usedElemAddr = queueUsed + 4L + (long) usedSlot * 8L;
+                                ramRef.write32(usedElemAddr, headIdx);
+                                ramRef.write32(usedElemAddr + 4L, 1);
+                                lastUsedIdx = (lastUsedIdx + 1) & 0xFFFF;
+                                ramRef.write16(queueUsed + 2L, lastUsedIdx);
+                                completedRequests++;
+                                VarHandle.fullFence();
+                                interruptStatus |= 1;
+                                updateIrq();
+                            } catch (TrapException ignored) {
+                                // Malformed guest ring pointers; drop completion cleanly.
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Completion state below still releases the queue/hold on unexpected failures.
+                } finally {
+                    synchronized (VirtioBlockDevice.this) {
+                        try {
+                            if (timeHold != null) {
+                                ramRef.endAsyncIoTimeHold(timeHold);
+                            }
+                        } catch (Throwable ignored) {
+                            // Never leave asyncFlushInFlight stuck if native teardown raced.
+                        } finally {
+                            asyncFlushInFlight = false;
+                            notifyAll();
+                        }
+                    }
+                }
+            });
+        } catch (RuntimeException e) {
+            if (timeHold != null) {
+                try {
+                    ramRef.endAsyncIoTimeHold(timeHold);
+                } catch (Throwable ignored) {
+                    // Preserve the original rejection.
+                }
+            }
+            asyncFlushInFlight = false;
+            notifyAll();
+            throw e;
+        }
+    }
+
+    private synchronized void processQueue() {
+        while (asyncFlushInFlight) {
+            try {
+                wait();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
         if (!queueReady || queueNum <= 0) {
             return;
         }
@@ -749,7 +851,11 @@ public final class VirtioBlockDevice implements MmioDevice {
                 int ringSlot = lastAvailIdx % queueNum;
                 int headIdx = ram.read16(queueAvail + 4L + (long) ringSlot * 2L) & 0xFFFF;
                 lastAvailIdx = (lastAvailIdx + 1) & 0xFFFF;
-                int writtenBytes = processDescriptorChain(headIdx);
+                boolean allowAsync = lastAvailIdx == availIdx;
+                int writtenBytes = processDescriptorChain(headIdx, allowAsync);
+                if (writtenBytes == ASYNC_FLUSH_SENTINEL) {
+                    break;
+                }
 
                 int usedSlot = lastUsedIdx % queueNum;
                 long usedElemAddr = queueUsed + 4L + (long) usedSlot * 8L;
@@ -805,7 +911,7 @@ public final class VirtioBlockDevice implements MmioDevice {
         return lo | (hi << 32);
     }
 
-    private int processDescriptorChain(int headIdx) throws TrapException {
+    private int processDescriptorChain(int headIdx, boolean allowAsync) throws TrapException {
         List<Descriptor> chain = this.scratchChain;
         chain.clear();
         int cur = headIdx;
@@ -951,6 +1057,10 @@ public final class VirtioBlockDevice implements MmioDevice {
                     }
                 }
             } else if (reqType == VIRTIO_BLK_T_FLUSH) {
+                if (allowAsync && canAsyncFlush()) {
+                    beginAsyncFlush(headIdx, statusDesc.addr);
+                    return ASYNC_FLUSH_SENTINEL;
+                }
                 backend.flush();
             } else if (reqType == VIRTIO_BLK_T_GET_ID) {
                 byte[] idRaw = ("ocriscv-vblk" + slotIndex).getBytes(StandardCharsets.US_ASCII);
@@ -983,6 +1093,7 @@ public final class VirtioBlockDevice implements MmioDevice {
 
     @Override
     public synchronized void reset() {
+        asyncFlushGeneration++;
         status = 0;
         deviceFeaturesSel = 0;
         driverFeatures = 0L;

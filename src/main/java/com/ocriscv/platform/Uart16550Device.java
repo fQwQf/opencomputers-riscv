@@ -79,6 +79,7 @@ public final class Uart16550Device implements MmioDevice {
     private boolean txIrqPending;
     private int txEscState; // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC_ESC, 5=DCS, 6=DCS_ESC
     private boolean txOscHasQuery;
+    private volatile long stateVersion;
     private volatile Runnable txQueryListener;
 
     public Uart16550Device() {
@@ -136,6 +137,7 @@ public final class Uart16550Device implements MmioDevice {
         rxBuf[rxTail] = (byte) b;
         rxTail = (rxTail + 1) % RX_BUFFER_SIZE;
         rxCount++;
+        stateVersion++;
     }
 
     private int dequeueRxLocked() {
@@ -145,6 +147,7 @@ public final class Uart16550Device implements MmioDevice {
         int b = rxBuf[rxHead] & 0xFF;
         rxHead = (rxHead + 1) % RX_BUFFER_SIZE;
         rxCount--;
+        stateVersion++;
         return b;
     }
 
@@ -275,6 +278,26 @@ public final class Uart16550Device implements MmioDevice {
         return txCount > 0;
     }
 
+    public synchronized boolean hasRxData() {
+        return rxCount > 0;
+    }
+
+    /**
+     * Monotonic counter bumped whenever a register configuration field or RX state changes, so
+     * the native execution loop can cheaply detect when its fast-UART shadow needs refreshing.
+     */
+    public long getStateVersion() {
+        return stateVersion;
+    }
+
+    /**
+     * True when THR writes can be absorbed natively without changing observable UART state:
+     * divisor latch disabled, loopback off, and THR-empty interrupts disabled.
+     */
+    public synchronized boolean isFastTxSafe() {
+        return (lcr & LCR_DLAB) == 0 && (mcr & MCR_LOOP) == 0 && (ier & IER_THR_EMPTY) == 0;
+    }
+
     public synchronized int getTxCount() {
         return txCount;
     }
@@ -367,6 +390,23 @@ public final class Uart16550Device implements MmioDevice {
         boolean queryTriggered;
         synchronized (this) {
             queryTriggered = enqueueTxLocked(b & 0xFF);
+        }
+        notifyTxQueryIfTriggered(queryTriggered);
+    }
+
+    /** Bulk TX append used by the native fast-UART drain path. */
+    public void writeTxBytes(byte[] data, int off, int len) {
+        if (data == null || len <= 0) {
+            return;
+        }
+        boolean queryTriggered = false;
+        synchronized (this) {
+            int end = off + len;
+            for (int i = off; i < end; i++) {
+                if (enqueueTxLocked(data[i] & 0xFF)) {
+                    queryTriggered = true;
+                }
+            }
         }
         notifyTxQueryIfTriggered(queryTriggered);
     }
@@ -511,6 +551,7 @@ public final class Uart16550Device implements MmioDevice {
                 default:
                     break;
             }
+            stateVersion++;
         }
         notifyTxQueryIfTriggered(queryTriggered);
     }
@@ -538,6 +579,7 @@ public final class Uart16550Device implements MmioDevice {
         txHead = 0;
         txTail = 0;
         txCount = 0;
+        stateVersion++;
         ier = 0;
         lcr = 0x03;
         mcr = 0;

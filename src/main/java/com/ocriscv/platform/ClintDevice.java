@@ -5,6 +5,7 @@ import java.util.Arrays;
 import net.minecraft.nbt.NBTTagCompound;
 
 import com.ocriscv.cpu.CsrFile;
+import com.ocriscv.cpu.NativeCpuBridge;
 
 /**
  * SiFive Core Local Interruptor (CLINT) compatible with QEMU {@code virt} for 1..8 symmetric harts.
@@ -253,7 +254,7 @@ public final class ClintDevice implements MmioDevice {
     }
 
     public synchronized void tickHart(int hartId, long deltaTicks, CsrFile csrs) {
-        if (deltaTicks > 0L) {
+        if (deltaTicks > 0L && !NativeCpuBridge.isAsyncIoTimeHeld()) {
             mtime += deltaTicks;
         }
         if (isValidHart(hartId) && csrs != null) {
@@ -399,6 +400,15 @@ public final class ClintDevice implements MmioDevice {
         if (listener != null) {
             listener.onHartIrq(hartId, fired ? CsrFile.MIP_STIP : 0L, fired ? 0L : CsrFile.MIP_STIP);
         }
+    }
+
+    /** Updates native-owned SBI timer state without raising or clearing IRQ lines. */
+    public synchronized void syncSbiTimerFromNative(int hartId, long stimecmpValue, boolean armed) {
+        if (!isValidHart(hartId)) {
+            return;
+        }
+        this.stimecmp[hartId] = stimecmpValue;
+        this.sbiTimerArmed[hartId] = armed;
     }
 
     public synchronized void setMsip(int val, CsrFile csrs) {
