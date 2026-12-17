@@ -1,5 +1,6 @@
 package com.ocriscv.cpu;
 
+import java.nio.LongBuffer;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 
 import net.minecraft.nbt.NBTTagCompound;
@@ -226,12 +227,101 @@ public final class CsrFile {
     /** Host-supplied wall/uptime clock (or CLINT mtime) returned by CSR_TIME. */
     private long timeValue;
 
-    /**
-     * Applies a native CSR snapshot in one bulk update while preserving every WARL mask used
-     * by the individual setters.
-     */
+    /** Live view over native rv64_cpu_t.jni_csrs (null in pure-Java mode). */
+    private LongBuffer nativeView;
+
+    public void attachNativeView(LongBuffer view) {
+        if (view == null) {
+            return;
+        }
+        view.put(NativeCpuBridge.CSR_IDX_MSTATUS, mstatus);
+        view.put(NativeCpuBridge.CSR_IDX_MISA, misa);
+        view.put(NativeCpuBridge.CSR_IDX_MEDELEG, medeleg);
+        view.put(NativeCpuBridge.CSR_IDX_MIDELEG, mideleg);
+        view.put(NativeCpuBridge.CSR_IDX_MIE, mie);
+        view.put(NativeCpuBridge.CSR_IDX_MTVEC, mtvec);
+        view.put(NativeCpuBridge.CSR_IDX_MCOUNTEREN, mcounteren);
+        view.put(NativeCpuBridge.CSR_IDX_MSCRATCH, mscratch);
+        view.put(NativeCpuBridge.CSR_IDX_MEPC, mepc);
+        view.put(NativeCpuBridge.CSR_IDX_MCAUSE, mcause);
+        view.put(NativeCpuBridge.CSR_IDX_MTVAL, mtval);
+        view.put(NativeCpuBridge.CSR_IDX_MIP, mip);
+        view.put(NativeCpuBridge.CSR_IDX_MCYCLE, mcycle);
+        view.put(NativeCpuBridge.CSR_IDX_MINSTRET, minstret);
+        view.put(NativeCpuBridge.CSR_IDX_STVEC, stvec);
+        view.put(NativeCpuBridge.CSR_IDX_SCOUNTEREN, scounteren);
+        view.put(NativeCpuBridge.CSR_IDX_SSCRATCH, sscratch);
+        view.put(NativeCpuBridge.CSR_IDX_SEPC, sepc);
+        view.put(NativeCpuBridge.CSR_IDX_SCAUSE, scause);
+        view.put(NativeCpuBridge.CSR_IDX_STVAL, stval);
+        view.put(NativeCpuBridge.CSR_IDX_SATP, satp);
+        view.put(NativeCpuBridge.CSR_IDX_FCSR, fcsr & 0xFFL);
+        view.put(NativeCpuBridge.CSR_IDX_TIME_VALUE, timeValue);
+        view.put(NativeCpuBridge.CSR_IDX_VSTART, vstart);
+        view.put(NativeCpuBridge.CSR_IDX_VCSR, vcsr & 0x7L);
+        view.put(NativeCpuBridge.CSR_IDX_VL, vl);
+        view.put(NativeCpuBridge.CSR_IDX_VTYPE, vtype);
+        nativeView = view;
+    }
+
+    public void detachNativeView() {
+        if (nativeView == null) {
+            return;
+        }
+        this.mstatus = rawMstatus();
+        this.misa = nativeView.get(NativeCpuBridge.CSR_IDX_MISA);
+        this.medeleg = nativeView.get(NativeCpuBridge.CSR_IDX_MEDELEG) & ~(1L << TrapException.CAUSE_ECALL_M);
+        this.mideleg = nativeView.get(NativeCpuBridge.CSR_IDX_MIDELEG) & MIP_S_MASK;
+        this.mie = nativeView.get(NativeCpuBridge.CSR_IDX_MIE) & MIP_ALL_MASK;
+        this.mtvec = nativeView.get(NativeCpuBridge.CSR_IDX_MTVEC) & ~2L;
+        this.mcounteren = nativeView.get(NativeCpuBridge.CSR_IDX_MCOUNTEREN) & 0x7L;
+        this.mscratch = nativeView.get(NativeCpuBridge.CSR_IDX_MSCRATCH);
+        this.mepc = nativeView.get(NativeCpuBridge.CSR_IDX_MEPC) & ~1L;
+        this.mcause = nativeView.get(NativeCpuBridge.CSR_IDX_MCAUSE);
+        this.mtval = nativeView.get(NativeCpuBridge.CSR_IDX_MTVAL);
+        this.mip = nativeView.get(NativeCpuBridge.CSR_IDX_MIP) & MIP_ALL_MASK;
+        this.mcycle = nativeView.get(NativeCpuBridge.CSR_IDX_MCYCLE);
+        this.minstret = nativeView.get(NativeCpuBridge.CSR_IDX_MINSTRET);
+        this.stvec = nativeView.get(NativeCpuBridge.CSR_IDX_STVEC) & ~2L;
+        this.scounteren = nativeView.get(NativeCpuBridge.CSR_IDX_SCOUNTEREN) & 0x7L;
+        this.sscratch = nativeView.get(NativeCpuBridge.CSR_IDX_SSCRATCH);
+        this.sepc = nativeView.get(NativeCpuBridge.CSR_IDX_SEPC) & ~1L;
+        this.scause = nativeView.get(NativeCpuBridge.CSR_IDX_SCAUSE);
+        this.stval = nativeView.get(NativeCpuBridge.CSR_IDX_STVAL);
+        this.satp = nativeView.get(NativeCpuBridge.CSR_IDX_SATP);
+        this.fcsr = (int) (nativeView.get(NativeCpuBridge.CSR_IDX_FCSR) & 0xFFL);
+        this.timeValue = nativeView.get(NativeCpuBridge.CSR_IDX_TIME_VALUE);
+        this.vstart = nativeView.get(NativeCpuBridge.CSR_IDX_VSTART) & 0xFFFFL;
+        this.vcsr = (int) (nativeView.get(NativeCpuBridge.CSR_IDX_VCSR) & 0x7L);
+        this.vl = nativeView.get(NativeCpuBridge.CSR_IDX_VL);
+        this.vtype = nativeView.get(NativeCpuBridge.CSR_IDX_VTYPE);
+        nativeView = null;
+    }
+
+    private long rawMstatus() {
+        return nativeView != null ? nativeView.get(NativeCpuBridge.CSR_IDX_MSTATUS) : mstatus;
+    }
+
+    private void storeMstatusRaw(long value) {
+        if (nativeView != null) {
+            nativeView.put(NativeCpuBridge.CSR_IDX_MSTATUS, value);
+        } else {
+            this.mstatus = value;
+        }
+    }
+
+    private long getState(int index, long fallback) {
+        return nativeView != null ? nativeView.get(index) : fallback;
+    }
+
+    private void putState(int index, long value) {
+        if (nativeView != null) {
+            nativeView.put(index, value);
+        }
+    }
+
     public void setFromNative(long[] b) {
-        long prevMpp = this.mstatus & MSTATUS_MPP_MASK;
+        long prevMpp = rawMstatus() & MSTATUS_MPP_MASK;
         long ms = b[NativeCpuBridge.CSR_IDX_MSTATUS];
         long next = (ms & MSTATUS_WRITE_MASK) | MSTATUS_UXL_64 | MSTATUS_SXL_64;
         if (((next & MSTATUS_MPP_MASK) >>> MSTATUS_MPP_SHIFT) == 2L) {
@@ -240,90 +330,114 @@ public final class CsrFile {
         if ((next & MSTATUS_FS_MASK) == MSTATUS_FS_DIRTY || (next & MSTATUS_VS_MASK) == MSTATUS_VS_DIRTY) {
             next |= MSTATUS_SD;
         }
-        this.mstatus = next;
-        this.misa = b[NativeCpuBridge.CSR_IDX_MISA];
-        this.medeleg = b[NativeCpuBridge.CSR_IDX_MEDELEG] & ~(1L << TrapException.CAUSE_ECALL_M);
-        this.mideleg = b[NativeCpuBridge.CSR_IDX_MIDELEG] & MIP_S_MASK;
-        this.mie = b[NativeCpuBridge.CSR_IDX_MIE] & MIP_ALL_MASK;
-        this.mtvec = b[NativeCpuBridge.CSR_IDX_MTVEC] & ~2L;
-        this.mcounteren = b[NativeCpuBridge.CSR_IDX_MCOUNTEREN] & 0x7L;
-        this.mscratch = b[NativeCpuBridge.CSR_IDX_MSCRATCH];
-        this.mepc = b[NativeCpuBridge.CSR_IDX_MEPC] & ~1L;
-        this.mcause = b[NativeCpuBridge.CSR_IDX_MCAUSE];
-        this.mtval = b[NativeCpuBridge.CSR_IDX_MTVAL];
-        this.mip = b[NativeCpuBridge.CSR_IDX_MIP] & MIP_ALL_MASK;
-        this.mcycle = b[NativeCpuBridge.CSR_IDX_MCYCLE];
-        this.minstret = b[NativeCpuBridge.CSR_IDX_MINSTRET];
-        this.stvec = b[NativeCpuBridge.CSR_IDX_STVEC] & ~2L;
-        this.scounteren = b[NativeCpuBridge.CSR_IDX_SCOUNTEREN] & 0x7L;
-        this.sscratch = b[NativeCpuBridge.CSR_IDX_SSCRATCH];
-        this.sepc = b[NativeCpuBridge.CSR_IDX_SEPC] & ~1L;
-        this.scause = b[NativeCpuBridge.CSR_IDX_SCAUSE];
-        this.stval = b[NativeCpuBridge.CSR_IDX_STVAL];
-        long satpValue = b[NativeCpuBridge.CSR_IDX_SATP];
-        int satpMode = (int) ((satpValue >>> 60) & 0xFL);
-        if (satpMode == Mmu.SATP_MODE_BARE) {
-            this.satp = satpValue & 0x0FFF_FFFF_FFFFL;
-        } else if (satpMode == Mmu.SATP_MODE_SV39) {
-            this.satp = (((long) satpMode) << 60) | (satpValue & 0x0FFF_FFFF_FFFFL) | (satpValue & 0x0FFF_F000_0000_0000L);
-        }
-        this.fcsr = (int) (b[NativeCpuBridge.CSR_IDX_FCSR] & 0xFFL);
-        this.timeValue = b[NativeCpuBridge.CSR_IDX_TIME_VALUE];
-        this.vstart = b[NativeCpuBridge.CSR_IDX_VSTART] & 0xFFFFL;
-        this.vcsr = (int) (b[NativeCpuBridge.CSR_IDX_VCSR] & 0x7L);
-        this.vl = b[NativeCpuBridge.CSR_IDX_VL];
-        this.vtype = b[NativeCpuBridge.CSR_IDX_VTYPE];
+        storeMstatusRaw(next);
+        setMisa(b[NativeCpuBridge.CSR_IDX_MISA]);
+        setMedeleg(b[NativeCpuBridge.CSR_IDX_MEDELEG]);
+        setMideleg(b[NativeCpuBridge.CSR_IDX_MIDELEG]);
+        setMie(b[NativeCpuBridge.CSR_IDX_MIE]);
+        setMtvec(b[NativeCpuBridge.CSR_IDX_MTVEC]);
+        setMcounteren(b[NativeCpuBridge.CSR_IDX_MCOUNTEREN]);
+        setMscratch(b[NativeCpuBridge.CSR_IDX_MSCRATCH]);
+        setMepc(b[NativeCpuBridge.CSR_IDX_MEPC]);
+        setMcause(b[NativeCpuBridge.CSR_IDX_MCAUSE]);
+        setMtval(b[NativeCpuBridge.CSR_IDX_MTVAL]);
+        setMip(b[NativeCpuBridge.CSR_IDX_MIP]);
+        setMcycle(b[NativeCpuBridge.CSR_IDX_MCYCLE]);
+        setMinstret(b[NativeCpuBridge.CSR_IDX_MINSTRET]);
+        setStvec(b[NativeCpuBridge.CSR_IDX_STVEC]);
+        setScounteren(b[NativeCpuBridge.CSR_IDX_SCOUNTEREN]);
+        setSscratch(b[NativeCpuBridge.CSR_IDX_SSCRATCH]);
+        setSepc(b[NativeCpuBridge.CSR_IDX_SEPC]);
+        setScause(b[NativeCpuBridge.CSR_IDX_SCAUSE]);
+        setStval(b[NativeCpuBridge.CSR_IDX_STVAL]);
+        setSatp(b[NativeCpuBridge.CSR_IDX_SATP]);
+        setFcsrRaw((int) (b[NativeCpuBridge.CSR_IDX_FCSR] & 0xFFL));
+        setTimeValue(b[NativeCpuBridge.CSR_IDX_TIME_VALUE]);
+        setVstartRaw(b[NativeCpuBridge.CSR_IDX_VSTART]);
+        setVcsrRaw((int) (b[NativeCpuBridge.CSR_IDX_VCSR] & 0x7L));
+        setVl(b[NativeCpuBridge.CSR_IDX_VL]);
+        setVtype(b[NativeCpuBridge.CSR_IDX_VTYPE]);
     }
 
     public void reset() {
-        misa = MISA_RV64IMAC;
-        mstatus = DEFAULT_MSTATUS;
-        medeleg = 0L;
-        mideleg = 0L;
-        mie = 0L;
-        mtvec = 0L;
-        mcounteren = 0L;
-        mscratch = 0L;
-        mepc = 0L;
-        mcause = 0L;
-        mtval = 0L;
-        mip = 0L;
-        mcycle = 0L;
-        minstret = 0L;
-        stvec = 0L;
-        scounteren = 0L;
-        sscratch = 0L;
-        sepc = 0L;
-        scause = 0L;
-        stval = 0L;
-        satp = 0L;
-        fcsr = 0;
-        vstart = 0L;
-        vcsr = 0;
-        vl = 0L;
-        vtype = VTYPE_VILL;
+        if (nativeView != null) {
+            nativeView.put(NativeCpuBridge.CSR_IDX_MISA, MISA_RV64IMAC);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MSTATUS, DEFAULT_MSTATUS);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MEDELEG, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MIDELEG, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MIE, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MTVEC, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MCOUNTEREN, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MSCRATCH, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MEPC, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MCAUSE, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MTVAL, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MIP, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MCYCLE, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_MINSTRET, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_STVEC, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_SCOUNTEREN, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_SSCRATCH, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_SEPC, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_SCAUSE, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_STVAL, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_SATP, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_FCSR, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_VSTART, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_VCSR, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_VL, 0L);
+            nativeView.put(NativeCpuBridge.CSR_IDX_VTYPE, VTYPE_VILL);
+        } else {
+            misa = MISA_RV64IMAC;
+            mstatus = DEFAULT_MSTATUS;
+            medeleg = 0L;
+            mideleg = 0L;
+            mie = 0L;
+            mtvec = 0L;
+            mcounteren = 0L;
+            mscratch = 0L;
+            mepc = 0L;
+            mcause = 0L;
+            mtval = 0L;
+            mip = 0L;
+            mcycle = 0L;
+            minstret = 0L;
+            stvec = 0L;
+            scounteren = 0L;
+            sscratch = 0L;
+            sepc = 0L;
+            scause = 0L;
+            stval = 0L;
+            satp = 0L;
+            fcsr = 0;
+            vstart = 0L;
+            vcsr = 0;
+            vl = 0L;
+            vtype = VTYPE_VILL;
+        }
     }
 
-    /**
-     * Configures M-mode trap/interrupt delegation and counter access as OpenSBI does before entering S-mode.
-     */
     public void configureHostSbiDelegation() {
-        medeleg = HOST_SBI_MEDELEG;
-        mideleg = MIP_S_MASK;
-        mcounteren = 0x7L;
+        setMedeleg(HOST_SBI_MEDELEG);
+        setMideleg(MIP_S_MASK);
+        setMcounteren(0x7L);
     }
 
     public void incrementRetired() {
-        mcycle++;
-        minstret++;
+        setMcycle(getMcycle() + 1L);
+        setMinstret(getMinstret() + 1L);
     }
 
     public void setTimeValue(long timeValue) {
-        this.timeValue = timeValue;
+        if (nativeView != null) {
+            nativeView.put(NativeCpuBridge.CSR_IDX_TIME_VALUE, timeValue);
+        } else {
+            this.timeValue = timeValue;
+        }
     }
 
     public long getTimeValue() {
-        return timeValue;
+        return getState(NativeCpuBridge.CSR_IDX_TIME_VALUE, timeValue);
     }
 
     public int getHartId() {
@@ -335,81 +449,96 @@ public final class CsrFile {
     }
 
     public long getMisa() {
-        return misa;
+        return getState(NativeCpuBridge.CSR_IDX_MISA, misa);
     }
 
     public void setMisa(long misa) {
-        this.misa = misa;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MISA, misa); else this.misa = misa;
     }
 
     public long getMstatus() {
-        return mstatus;
+        long ms = rawMstatus();
+        long next = (ms & MSTATUS_WRITE_MASK) | MSTATUS_UXL_64 | MSTATUS_SXL_64;
+        if ((next & MSTATUS_FS_MASK) == MSTATUS_FS_DIRTY || (next & MSTATUS_VS_MASK) == MSTATUS_VS_DIRTY) {
+            next |= MSTATUS_SD;
+        }
+        return next;
     }
 
     public void setMstatus(long value) {
-        long prevMpp = this.mstatus & MSTATUS_MPP_MASK;
+        long prevMpp = rawMstatus() & MSTATUS_MPP_MASK;
         long next = (value & MSTATUS_WRITE_MASK) | MSTATUS_UXL_64 | MSTATUS_SXL_64;
-        // MPP = 2 is reserved (WARL): keep previous legal MPP value.
         if (((next & MSTATUS_MPP_MASK) >>> MSTATUS_MPP_SHIFT) == 2L) {
             next = (next & ~MSTATUS_MPP_MASK) | prevMpp;
         }
         if ((next & MSTATUS_FS_MASK) == MSTATUS_FS_DIRTY || (next & MSTATUS_VS_MASK) == MSTATUS_VS_DIRTY) {
             next |= MSTATUS_SD;
         }
-        this.mstatus = next;
+        storeMstatusRaw(next);
     }
 
     public boolean isFpEnabled() {
-        return (mstatus & MSTATUS_FS_MASK) != MSTATUS_FS_OFF;
+        return (getMstatus() & MSTATUS_FS_MASK) != MSTATUS_FS_OFF;
     }
 
     public void markFpDirty() {
-        mstatus = (mstatus & ~MSTATUS_FS_MASK) | MSTATUS_FS_DIRTY | MSTATUS_SD;
+        storeMstatusRaw((rawMstatus() & ~MSTATUS_FS_MASK) | MSTATUS_FS_DIRTY | MSTATUS_SD);
     }
 
     public boolean isVectorEnabled() {
-        return (mstatus & MSTATUS_VS_MASK) != MSTATUS_VS_OFF;
+        return (getMstatus() & MSTATUS_VS_MASK) != MSTATUS_VS_OFF;
     }
 
     public void markVectorDirty() {
-        mstatus = (mstatus & ~MSTATUS_VS_MASK) | MSTATUS_VS_DIRTY | MSTATUS_SD;
+        storeMstatusRaw((rawMstatus() & ~MSTATUS_VS_MASK) | MSTATUS_VS_DIRTY | MSTATUS_SD);
     }
 
     public long getMedeleg() {
-        return medeleg;
+        return getState(NativeCpuBridge.CSR_IDX_MEDELEG, medeleg) & ~(1L << TrapException.CAUSE_ECALL_M);
     }
 
     public void setMedeleg(long value) {
-        this.medeleg = value & ~(1L << TrapException.CAUSE_ECALL_M);
+        long v = value & ~(1L << TrapException.CAUSE_ECALL_M);
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MEDELEG, v); else this.medeleg = v;
     }
 
     public long getMideleg() {
-        return mideleg;
+        return getState(NativeCpuBridge.CSR_IDX_MIDELEG, mideleg) & MIP_S_MASK;
     }
 
     public void setMideleg(long value) {
-        this.mideleg = value & MIP_S_MASK;
+        long v = value & MIP_S_MASK;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MIDELEG, v); else this.mideleg = v;
     }
 
     public long getMie() {
-        return mie;
+        return getState(NativeCpuBridge.CSR_IDX_MIE, mie) & MIP_ALL_MASK;
     }
 
     public void setMie(long value) {
-        this.mie = value & MIP_ALL_MASK;
+        long v = value & MIP_ALL_MASK;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MIE, v); else this.mie = v;
     }
 
     public long getMip() {
-        return mip;
+        return getState(NativeCpuBridge.CSR_IDX_MIP, mip) & MIP_ALL_MASK;
     }
 
     public void setMip(long value) {
-        this.mip = value & MIP_ALL_MASK;
+        long v = value & MIP_ALL_MASK;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MIP, v); else this.mip = v;
     }
 
     public void setMipBits(long mask) {
         long bits = mask & MIP_ALL_MASK;
         if (bits == 0L) {
+            return;
+        }
+        if (nativeView != null) {
+            synchronized (nativeView) {
+                long cur = nativeView.get(NativeCpuBridge.CSR_IDX_MIP);
+                nativeView.put(NativeCpuBridge.CSR_IDX_MIP, cur | bits);
+            }
             return;
         }
         while (true) {
@@ -426,6 +555,13 @@ public final class CsrFile {
         if (bits == 0L) {
             return;
         }
+        if (nativeView != null) {
+            synchronized (nativeView) {
+                long cur = nativeView.get(NativeCpuBridge.CSR_IDX_MIP);
+                nativeView.put(NativeCpuBridge.CSR_IDX_MIP, cur & ~bits);
+            }
+            return;
+        }
         while (true) {
             long cur = this.mip;
             long next = cur & ~bits;
@@ -436,229 +572,235 @@ public final class CsrFile {
     }
 
     public long getMtvec() {
-        return mtvec;
+        return getState(NativeCpuBridge.CSR_IDX_MTVEC, mtvec) & ~2L;
     }
 
     public void setMtvec(long value) {
-        this.mtvec = value & ~2L;
+        long v = value & ~2L;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MTVEC, v); else this.mtvec = v;
     }
 
     public long getMcounteren() {
-        return mcounteren;
+        return getState(NativeCpuBridge.CSR_IDX_MCOUNTEREN, mcounteren) & 0x7L;
     }
 
     public void setMcounteren(long value) {
-        this.mcounteren = value & 0x7L;
+        long v = value & 0x7L;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MCOUNTEREN, v); else this.mcounteren = v;
     }
 
     public long getMscratch() {
-        return mscratch;
+        return getState(NativeCpuBridge.CSR_IDX_MSCRATCH, mscratch);
     }
 
     public void setMscratch(long value) {
-        this.mscratch = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MSCRATCH, value); else this.mscratch = value;
     }
 
     public long getMepc() {
-        return mepc;
+        return getState(NativeCpuBridge.CSR_IDX_MEPC, mepc) & ~1L;
     }
 
     public void setMepc(long value) {
-        this.mepc = value & ~1L;
+        long v = value & ~1L;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MEPC, v); else this.mepc = v;
     }
 
     public long getMcause() {
-        return mcause;
+        return getState(NativeCpuBridge.CSR_IDX_MCAUSE, mcause);
     }
 
     public void setMcause(long value) {
-        this.mcause = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MCAUSE, value); else this.mcause = value;
     }
 
     public long getMtval() {
-        return mtval;
+        return getState(NativeCpuBridge.CSR_IDX_MTVAL, mtval);
     }
 
     public void setMtval(long value) {
-        this.mtval = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MTVAL, value); else this.mtval = value;
     }
 
     public long getStvec() {
-        return stvec;
+        return getState(NativeCpuBridge.CSR_IDX_STVEC, stvec) & ~2L;
     }
 
     public void setStvec(long value) {
-        this.stvec = value & ~2L;
+        long v = value & ~2L;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_STVEC, v); else this.stvec = v;
     }
 
     public long getScounteren() {
-        return scounteren;
+        return getState(NativeCpuBridge.CSR_IDX_SCOUNTEREN, scounteren) & 0x7L;
     }
 
     public void setScounteren(long value) {
-        this.scounteren = value & 0x7L;
+        long v = value & 0x7L;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_SCOUNTEREN, v); else this.scounteren = v;
     }
 
     public long getSscratch() {
-        return sscratch;
+        return getState(NativeCpuBridge.CSR_IDX_SSCRATCH, sscratch);
     }
 
     public void setSscratch(long value) {
-        this.sscratch = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_SSCRATCH, value); else this.sscratch = value;
     }
 
     public long getSepc() {
-        return sepc;
+        return getState(NativeCpuBridge.CSR_IDX_SEPC, sepc) & ~1L;
     }
 
     public void setSepc(long value) {
-        this.sepc = value & ~1L;
+        long v = value & ~1L;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_SEPC, v); else this.sepc = v;
     }
 
     public long getScause() {
-        return scause;
+        return getState(NativeCpuBridge.CSR_IDX_SCAUSE, scause);
     }
 
     public void setScause(long value) {
-        this.scause = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_SCAUSE, value); else this.scause = value;
     }
 
     public long getStval() {
-        return stval;
+        return getState(NativeCpuBridge.CSR_IDX_STVAL, stval);
     }
 
     public void setStval(long value) {
-        this.stval = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_STVAL, value); else this.stval = value;
     }
 
     public long getSatp() {
-        return satp;
+        return getState(NativeCpuBridge.CSR_IDX_SATP, satp);
     }
 
     public void setSatp(long value) {
         int mode = (int) ((value >>> 60) & 0xFL);
+        long next;
         if (mode == Mmu.SATP_MODE_BARE) {
-            satp = value & 0x0FFF_FFFF_FFFFL;
+            next = value & 0x0FFF_FFFF_FFFFL;
         } else if (mode == Mmu.SATP_MODE_SV39) {
-            // 16-bit ASID (bits 59:44) + 44-bit PPN.
-            satp = (((long) mode) << 60) | (value & 0x0FFF_FFFF_FFFFL) | (value & 0x0FFF_F000_0000_0000L);
+            next = (((long) mode) << 60) | (value & 0x0FFF_FFFF_FFFFL) | (value & 0x0FFF_F000_0000_0000L);
+        } else {
+            return;
         }
-        // Any unsupported mode (e.g. Sv48/Sv57) is ignored per RISC-V WARL rules.
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_SATP, next); else this.satp = next;
     }
 
     public int getFflags() {
-        return fcsr & 0x1F;
+        return (int) (getFcsr() & 0x1F);
     }
 
     public void setFflags(int flags) {
-        fcsr = (fcsr & ~0x1F) | (flags & 0x1F);
-        markFpDirty();
+        setFcsr((getFcsr() & ~0x1F) | (flags & 0x1F));
     }
 
     public void accrueFflags(int flags) {
         int masked = flags & 0x1F;
         if (masked != 0) {
-            fcsr |= masked;
-            markFpDirty();
+            setFcsr(getFcsr() | masked);
         }
     }
 
     public int getFrm() {
-        return (fcsr >>> 5) & 0x7;
+        return (getFcsr() >>> 5) & 0x7;
     }
 
     public void setFrm(int frm) {
-        fcsr = (fcsr & 0x1F) | ((frm & 0x7) << 5);
-        markFpDirty();
+        setFcsr((getFcsr() & 0x1F) | ((frm & 0x7) << 5));
     }
 
     public int getFcsr() {
-        return fcsr & 0xFF;
+        return (int) (getState(NativeCpuBridge.CSR_IDX_FCSR, fcsr) & 0xFFL);
     }
 
     public void setFcsr(int value) {
-        fcsr = value & 0xFF;
+        setFcsrRaw(value);
         markFpDirty();
     }
 
     public void setFcsrRaw(int value) {
-        fcsr = value & 0xFF;
+        int v = value & 0xFF;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_FCSR, v); else this.fcsr = v;
     }
 
     public long getVstart() {
-        return vstart;
+        return getState(NativeCpuBridge.CSR_IDX_VSTART, vstart) & 0xFFFFL;
     }
 
     public void setVstart(long value) {
-        vstart = value & 0xFFFFL;
+        setVstartRaw(value);
         markVectorDirty();
     }
 
     public void setVstartRaw(long value) {
-        vstart = value & 0xFFFFL;
+        long v = value & 0xFFFFL;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_VSTART, v); else this.vstart = v;
     }
 
     public int getVcsr() {
-        return vcsr & 0x7;
+        return (int) (getState(NativeCpuBridge.CSR_IDX_VCSR, vcsr) & 0x7L);
     }
 
     public void setVcsr(int value) {
-        vcsr = value & 0x7;
+        setVcsrRaw(value);
         markVectorDirty();
     }
 
     public void setVcsrRaw(int value) {
-        vcsr = value & 0x7;
+        int v = value & 0x7;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_VCSR, v); else this.vcsr = v;
     }
 
     public int getVxsat() {
-        return vcsr & 0x1;
+        return getVcsr() & 0x1;
     }
 
     public void setVxsat(int value) {
-        vcsr = (vcsr & ~0x1) | (value & 0x1);
-        markVectorDirty();
+        setVcsr((getVcsr() & ~0x1) | (value & 0x1));
     }
 
     public int getVxrm() {
-        return (vcsr >>> 1) & 0x3;
+        return (getVcsr() >>> 1) & 0x3;
     }
 
     public void setVxrm(int value) {
-        vcsr = (vcsr & 0x1) | ((value & 0x3) << 1);
-        markVectorDirty();
+        setVcsr((getVcsr() & 0x1) | ((value & 0x3) << 1));
     }
 
     public long getVl() {
-        return vl;
+        return getState(NativeCpuBridge.CSR_IDX_VL, vl);
     }
 
     public void setVl(long value) {
-        vl = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_VL, value); else this.vl = value;
     }
 
     public long getVtype() {
-        return vtype;
+        return getState(NativeCpuBridge.CSR_IDX_VTYPE, vtype);
     }
 
     public void setVtype(long value) {
-        vtype = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_VTYPE, value); else this.vtype = value;
     }
 
     public long getMcycle() {
-        return mcycle;
+        return getState(NativeCpuBridge.CSR_IDX_MCYCLE, mcycle);
     }
 
     public void setMcycle(long value) {
-        this.mcycle = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MCYCLE, value); else this.mcycle = value;
     }
 
     public long getMinstret() {
-        return minstret;
+        return getState(NativeCpuBridge.CSR_IDX_MINSTRET, minstret);
     }
 
     public void setMinstret(long value) {
-        this.minstret = value;
+        if (nativeView != null) nativeView.put(NativeCpuBridge.CSR_IDX_MINSTRET, value); else this.minstret = value;
     }
 
     public static boolean isReadOnly(int csr) {
@@ -676,7 +818,6 @@ public final class CsrFile {
     public long read(int csr, long pc, int priv) throws TrapException {
         checkPrivilege(csr, pc, priv);
 
-        // WARL PMP CSRs (pmpcfg0..3 and pmpaddr0..15)
         if ((csr >= CSR_PMPCFG0 && csr <= CSR_PMPCFG3) || (csr >= CSR_PMPADDR0 && csr <= CSR_PMPADDR15)) {
             return 0L;
         }
@@ -684,69 +825,69 @@ public final class CsrFile {
         switch (csr) {
             case CSR_FFLAGS:
                 checkFpAccess(csr, pc);
-                return fcsr & 0x1FL;
+                return getFcsr() & 0x1F;
             case CSR_FRM:
                 checkFpAccess(csr, pc);
-                return (fcsr >>> 5) & 0x7L;
+                return (getFcsr() >>> 5) & 0x7L;
             case CSR_FCSR:
                 checkFpAccess(csr, pc);
-                return fcsr & 0xFFL;
+                return getFcsr();
 
             case CSR_VSTART:
                 checkVectorAccess(csr, pc);
-                return vstart;
+                return getVstart();
             case CSR_VXSAT:
                 checkVectorAccess(csr, pc);
-                return vcsr & 0x1L;
+                return getVxsat();
             case CSR_VXRM:
                 checkVectorAccess(csr, pc);
-                return (vcsr >>> 1) & 0x3L;
+                return getVxrm();
             case CSR_VCSR:
                 checkVectorAccess(csr, pc);
-                return vcsr & 0x7L;
+                return getVcsr();
             case CSR_VL:
                 checkVectorAccess(csr, pc);
-                return vl;
+                return getVl();
             case CSR_VTYPE:
                 checkVectorAccess(csr, pc);
-                return vtype;
+                return getVtype();
             case CSR_VLENB:
                 checkVectorAccess(csr, pc);
                 return VectorUnit.VLENB;
 
             case CSR_SSTATUS:
-                return mstatus & SSTATUS_READ_MASK;
+                return getMstatus() & SSTATUS_READ_MASK;
             case CSR_SIE:
-                return mie & mideleg;
+                return getMie() & getMideleg();
             case CSR_STVEC:
-                return stvec;
+                return getStvec();
             case CSR_SCOUNTEREN:
-                return scounteren;
+                return getScounteren();
             case CSR_SENVCFG:
                 return 0L;
             case CSR_SSCRATCH:
-                return sscratch;
+                return getSscratch();
             case CSR_SEPC:
-                return sepc;
+                return getSepc();
             case CSR_SCAUSE:
-                return scause;
+                return getScause();
             case CSR_STVAL:
-                return stval;
+                return getStval();
             case CSR_SIP:
-                return mip & mideleg;
+                return getMip() & getMideleg();
             case CSR_SATP:
-                if (priv == PRIV_S && (mstatus & MSTATUS_TVM) != 0L) {
+                if (priv == PRIV_S && (getMstatus() & MSTATUS_TVM) != 0L) {
                     throw new TrapException(
                         TrapException.CAUSE_ILLEGAL_INSN,
                         csr,
                         String.format("TVM traps SATP read in S-mode at pc=0x%016x", pc));
                 }
-                return satp;
+                return getSatp();
 
             case CSR_MVENDORID:
                 return 0L;
             case CSR_MARCHID:
-                return 0x4F43_5256L; // "OCRV"
+                return 0x4F43_5256L;
             case CSR_MIMPID:
                 return 0x0001_0000L;
             case CSR_MHARTID:
@@ -754,45 +895,45 @@ public final class CsrFile {
             case CSR_MCONFIGPTR:
                 return 0L;
             case CSR_MSTATUS:
-                return mstatus;
+                return getMstatus();
             case CSR_MISA:
-                return misa;
+                return getMisa();
             case CSR_MEDELEG:
-                return medeleg;
+                return getMedeleg();
             case CSR_MIDELEG:
-                return mideleg;
+                return getMideleg();
             case CSR_MIE:
-                return mie;
+                return getMie();
             case CSR_MTVEC:
-                return mtvec;
+                return getMtvec();
             case CSR_MCOUNTEREN:
-                return mcounteren;
+                return getMcounteren();
             case CSR_MENVCFG:
             case CSR_MCOUNTINHIBIT:
                 return 0L;
             case CSR_MSCRATCH:
-                return mscratch;
+                return getMscratch();
             case CSR_MEPC:
-                return mepc;
+                return getMepc();
             case CSR_MCAUSE:
-                return mcause;
+                return getMcause();
             case CSR_MTVAL:
-                return mtval;
+                return getMtval();
             case CSR_MIP:
-                return mip;
+                return getMip();
             case CSR_MCYCLE:
-                return mcycle;
+                return getMcycle();
             case CSR_MINSTRET:
-                return minstret;
+                return getMinstret();
             case CSR_CYCLE:
                 checkCounterAccess(0, csr, pc, priv);
-                return mcycle;
+                return getMcycle();
             case CSR_TIME:
                 checkCounterAccess(1, csr, pc, priv);
-                return timeValue;
+                return getTimeValue();
             case CSR_INSTRET:
                 checkCounterAccess(2, csr, pc, priv);
-                return minstret;
+                return getMinstret();
             default:
                 throw new TrapException(
                     TrapException.CAUSE_ILLEGAL_INSN,
@@ -810,7 +951,6 @@ public final class CsrFile {
                 String.format("Write to read-only CSR 0x%03x at pc=0x%016x", csr, pc));
         }
 
-        // WARL PMP CSRs (ignore writes cleanly)
         if ((csr >= CSR_PMPCFG0 && csr <= CSR_PMPCFG3) || (csr >= CSR_PMPADDR0 && csr <= CSR_PMPADDR15)) {
             return;
         }
@@ -847,48 +987,54 @@ public final class CsrFile {
                 break;
 
             case CSR_SSTATUS:
-                setMstatus((mstatus & ~SSTATUS_WRITE_MASK) | (value & SSTATUS_WRITE_MASK));
+                setMstatus((getMstatus() & ~SSTATUS_WRITE_MASK) | (value & SSTATUS_WRITE_MASK));
                 break;
             case CSR_SIE:
-                mie = (mie & ~mideleg) | (value & mideleg);
+                setMie((getMie() & ~getMideleg()) | (value & getMideleg()));
                 break;
             case CSR_STVEC:
-                stvec = value & ~2L;
+                setStvec(value);
                 break;
             case CSR_SCOUNTEREN:
-                scounteren = value & 0x7L;
+                setScounteren(value);
                 break;
             case CSR_SENVCFG:
-                // WARL = 0
                 break;
             case CSR_SSCRATCH:
-                sscratch = value;
+                setSscratch(value);
                 break;
             case CSR_SEPC:
-                sepc = value & ~1L;
+                setSepc(value);
                 break;
             case CSR_SCAUSE:
-                scause = value;
+                setScause(value);
                 break;
             case CSR_STVAL:
-                stval = value;
+                setStval(value);
                 break;
             case CSR_SIP: {
-                long writableMask = mideleg & MIP_SSIP;
+                long writableMask = getMideleg() & MIP_SSIP;
                 if (writableMask != 0L) {
                     long maskedVal = value & writableMask;
-                    while (true) {
-                        long cur = this.mip;
-                        long next = (cur & ~writableMask) | maskedVal;
-                        if (next == cur || MIP_UPDATER.compareAndSet(this, cur, next)) {
-                            break;
+                    if (nativeView != null) {
+                        synchronized (nativeView) {
+                            long cur = nativeView.get(NativeCpuBridge.CSR_IDX_MIP);
+                            nativeView.put(NativeCpuBridge.CSR_IDX_MIP, (cur & ~writableMask) | maskedVal);
+                        }
+                    } else {
+                        while (true) {
+                            long cur = this.mip;
+                            long next = (cur & ~writableMask) | maskedVal;
+                            if (next == cur || MIP_UPDATER.compareAndSet(this, cur, next)) {
+                                break;
+                            }
                         }
                     }
                 }
                 break;
             }
             case CSR_SATP:
-                if (priv == PRIV_S && (mstatus & MSTATUS_TVM) != 0L) {
+                if (priv == PRIV_S && (getMstatus() & MSTATUS_TVM) != 0L) {
                     throw new TrapException(
                         TrapException.CAUSE_ILLEGAL_INSN,
                         csr,
@@ -901,7 +1047,6 @@ public final class CsrFile {
                 setMstatus(value);
                 break;
             case CSR_MISA:
-                // WARL: ISA extensions are fixed.
                 break;
             case CSR_MEDELEG:
                 setMedeleg(value);
@@ -910,39 +1055,37 @@ public final class CsrFile {
                 setMideleg(value);
                 break;
             case CSR_MIE:
-                mie = value & MIP_ALL_MASK;
+                setMie(value);
                 break;
             case CSR_MTVEC:
-                // Support Direct (mode 0) and Vectored (mode 1), clear bit 1.
-                mtvec = value & ~2L;
+                setMtvec(value);
                 break;
             case CSR_MCOUNTEREN:
-                mcounteren = value & 0x7L;
+                setMcounteren(value);
                 break;
             case CSR_MENVCFG:
             case CSR_MCOUNTINHIBIT:
-                // WARL = 0
                 break;
             case CSR_MSCRATCH:
-                mscratch = value;
+                setMscratch(value);
                 break;
             case CSR_MEPC:
-                mepc = value & ~1L;
+                setMepc(value);
                 break;
             case CSR_MCAUSE:
-                mcause = value;
+                setMcause(value);
                 break;
             case CSR_MTVAL:
-                mtval = value;
+                setMtval(value);
                 break;
             case CSR_MIP:
-                mip = value & MIP_ALL_MASK;
+                setMip(value);
                 break;
             case CSR_MCYCLE:
-                mcycle = value;
+                setMcycle(value);
                 break;
             case CSR_MINSTRET:
-                minstret = value;
+                setMinstret(value);
                 break;
             default:
                 throw new TrapException(
@@ -987,13 +1130,14 @@ public final class CsrFile {
 
     private void checkCounterAccess(int bit, int csr, long pc, int priv) throws TrapException {
         long mask = 1L << bit;
-        if (priv == PRIV_S && (mcounteren & mask) == 0L) {
+        long mcounter = getMcounteren();
+        if (priv == PRIV_S && (mcounter & mask) == 0L) {
             throw new TrapException(
                 TrapException.CAUSE_ILLEGAL_INSN,
                 csr,
                 String.format("Counter CSR 0x%03x disabled by mcounteren in S-mode at pc=0x%016x", csr, pc));
         }
-        if (priv == PRIV_U && ((mcounteren & mask) == 0L || (scounteren & mask) == 0L)) {
+        if (priv == PRIV_U && ((mcounter & mask) == 0L || (getScounteren() & mask) == 0L)) {
             throw new TrapException(
                 TrapException.CAUSE_ILLEGAL_INSN,
                 csr,
@@ -1002,74 +1146,74 @@ public final class CsrFile {
     }
 
     public void save(NBTTagCompound nbt) {
-        nbt.setLong("misa", misa);
-        nbt.setLong("mstatus", mstatus);
-        nbt.setLong("medeleg", medeleg);
-        nbt.setLong("mideleg", mideleg);
-        nbt.setLong("mie", mie);
-        nbt.setLong("mtvec", mtvec);
-        nbt.setLong("mcounteren", mcounteren);
-        nbt.setLong("mscratch", mscratch);
-        nbt.setLong("mepc", mepc);
-        nbt.setLong("mcause", mcause);
-        nbt.setLong("mtval", mtval);
-        nbt.setLong("mip", mip);
-        nbt.setLong("mcycle", mcycle);
-        nbt.setLong("minstret", minstret);
-        nbt.setLong("stvec", stvec);
-        nbt.setLong("scounteren", scounteren);
-        nbt.setLong("sscratch", sscratch);
-        nbt.setLong("sepc", sepc);
-        nbt.setLong("scause", scause);
-        nbt.setLong("stval", stval);
-        nbt.setLong("satp", satp);
-        nbt.setInteger("fcsr", fcsr);
-        nbt.setLong("vstart", vstart);
-        nbt.setInteger("vcsr", vcsr);
-        nbt.setLong("vl", vl);
-        nbt.setLong("vtype", vtype);
-        nbt.setLong("timeValue", timeValue);
+        nbt.setLong("misa", getMisa());
+        nbt.setLong("mstatus", getMstatus());
+        nbt.setLong("medeleg", getMedeleg());
+        nbt.setLong("mideleg", getMideleg());
+        nbt.setLong("mie", getMie());
+        nbt.setLong("mtvec", getMtvec());
+        nbt.setLong("mcounteren", getMcounteren());
+        nbt.setLong("mscratch", getMscratch());
+        nbt.setLong("mepc", getMepc());
+        nbt.setLong("mcause", getMcause());
+        nbt.setLong("mtval", getMtval());
+        nbt.setLong("mip", getMip());
+        nbt.setLong("mcycle", getMcycle());
+        nbt.setLong("minstret", getMinstret());
+        nbt.setLong("stvec", getStvec());
+        nbt.setLong("scounteren", getScounteren());
+        nbt.setLong("sscratch", getSscratch());
+        nbt.setLong("sepc", getSepc());
+        nbt.setLong("scause", getScause());
+        nbt.setLong("stval", getStval());
+        nbt.setLong("satp", getSatp());
+        nbt.setInteger("fcsr", getFcsr());
+        nbt.setLong("vstart", getVstart());
+        nbt.setInteger("vcsr", getVcsr());
+        nbt.setLong("vl", getVl());
+        nbt.setLong("vtype", getVtype());
+        nbt.setLong("timeValue", getTimeValue());
         if (hartId != 0) {
             nbt.setInteger("hartId", hartId);
         }
     }
 
     public void load(NBTTagCompound nbt) {
-        misa = nbt.hasKey("misa") ? nbt.getLong("misa") : MISA_RV64IMAC;
+        setMisa(nbt.hasKey("misa") ? nbt.getLong("misa") : MISA_RV64IMAC);
         if (nbt.hasKey("mstatus")) {
             setMstatus(nbt.getLong("mstatus"));
         } else {
-            mstatus = DEFAULT_MSTATUS;
+            storeMstatusRaw(DEFAULT_MSTATUS);
         }
-        medeleg = nbt.getLong("medeleg");
-        mideleg = nbt.getLong("mideleg") & MIP_S_MASK;
-        mie = nbt.getLong("mie") & MIP_ALL_MASK;
-        mtvec = nbt.getLong("mtvec") & ~2L;
-        mcounteren = nbt.getLong("mcounteren") & 0x7L;
-        mscratch = nbt.getLong("mscratch");
-        mepc = nbt.getLong("mepc") & ~1L;
-        mcause = nbt.getLong("mcause");
-        mtval = nbt.getLong("mtval");
-        mip = nbt.getLong("mip") & MIP_ALL_MASK;
-        mcycle = nbt.getLong("mcycle");
-        minstret = nbt.getLong("minstret");
-        stvec = nbt.getLong("stvec") & ~2L;
-        scounteren = nbt.getLong("scounteren") & 0x7L;
-        sscratch = nbt.getLong("sscratch");
-        sepc = nbt.getLong("sepc") & ~1L;
-        scause = nbt.getLong("scause");
-        stval = nbt.getLong("stval");
-        satp = 0L;
+        setMedeleg(nbt.getLong("medeleg"));
+        setMideleg(nbt.getLong("mideleg"));
+        setMie(nbt.getLong("mie"));
+        setMtvec(nbt.getLong("mtvec"));
+        setMcounteren(nbt.getLong("mcounteren"));
+        setMscratch(nbt.getLong("mscratch"));
+        setMepc(nbt.getLong("mepc"));
+        setMcause(nbt.getLong("mcause"));
+        setMtval(nbt.getLong("mtval"));
+        setMip(nbt.getLong("mip"));
+        setMcycle(nbt.getLong("mcycle"));
+        setMinstret(nbt.getLong("minstret"));
+        setStvec(nbt.getLong("stvec"));
+        setScounteren(nbt.getLong("scounteren"));
+        setSscratch(nbt.getLong("sscratch"));
+        setSepc(nbt.getLong("sepc"));
+        setScause(nbt.getLong("scause"));
+        setStval(nbt.getLong("stval"));
+        setSatp(0L);
         if (nbt.hasKey("satp")) {
             setSatp(nbt.getLong("satp"));
         }
-        fcsr = nbt.getInteger("fcsr") & 0xFF;
-        vstart = nbt.getLong("vstart") & 0xFFFFL;
-        vcsr = nbt.getInteger("vcsr") & 0x7;
+        setFcsrRaw(nbt.getInteger("fcsr") & 0xFF);
+        setVstartRaw(nbt.getLong("vstart") & 0xFFFFL);
+        setVcsrRaw(nbt.getInteger("vcsr") & 0x7);
         long loadedVl = nbt.getLong("vl");
-        vl = (loadedVl < 0L || loadedVl > (long) VectorUnit.VLEN) ? (long) VectorUnit.VLEN : loadedVl;
-        vtype = nbt.hasKey("vtype") ? nbt.getLong("vtype") : VTYPE_VILL;
-        timeValue = nbt.getLong("timeValue");
+        setVl((loadedVl < 0L || loadedVl > (long) VectorUnit.VLEN) ? (long) VectorUnit.VLEN : loadedVl);
+        setVtype(nbt.hasKey("vtype") ? nbt.getLong("vtype") : VTYPE_VILL);
+        setTimeValue(nbt.getLong("timeValue"));
         if (nbt.hasKey("hartId")) {
             hartId = Math.max(0, nbt.getInteger("hartId"));
         }

@@ -6,6 +6,9 @@ import java.security.SecureRandom;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import com.ocriscv.cpu.NativeCpuBridge;
+import com.ocriscv.cpu.NativeLoader;
+
 /**
  * Pure-Java binary Flattened Device Tree ({@code .dtb}, FDT v17, big-endian) builder
  * emitting a QEMU-{@code virt}-compatible RISC-V 64-bit Linux device tree.
@@ -588,9 +591,25 @@ public final class DeviceTreeBuilder {
         return build(config);
     }
 
+    private static final int FDT_F_VIRTIO_NET = 1 << 0;
+    private static final int FDT_F_VIRTIO_CONSOLE = 1 << 1;
+    private static final int FDT_F_VIRTIO_INPUT = 1 << 2;
+    private static final int FDT_F_VIRTIO_GPU = 1 << 3;
+    private static final int FDT_F_GFX_ACCEL = 1 << 4;
+    private static final int FDT_F_OC_BRIDGE = 1 << 5;
+    private static final int FDT_F_VIRTIO_SCSI = 1 << 6;
+    private static final int FDT_F_VIRTIO_SOUND = 1 << 7;
+    private static final int FDT_F_ISA_SB16 = 1 << 8;
+    private static final int FDT_F_EDK2 = 1 << 9;
+    private static final int FDT_F_PFLASH = 1 << 10;
+    private static final int FDT_F_FW_CFG = 1 << 11;
+    private static final int FDT_F_GOLDFISH_RTC = 1 << 12;
+    private static final int FDT_F_PCI_ECAM = 1 << 13;
+
     /**
      * Builds a complete FDT v17 binary {@code .dtb} blob from a structured {@link Config},
      * supporting both legacy direct-boot / built-in UEFI and genuine TianoCore EDK II UEFI mode.
+     * Delegates to the pure-C builder via JNI when available, with a pure-Java fallback.
      */
     public static byte[] build(Config config) {
         if (config == null) {
@@ -602,6 +621,46 @@ public final class DeviceTreeBuilder {
         if (config.virtioBlkCount < 0) {
             throw new IllegalArgumentException("virtioBlkCount must be non-negative: " + config.virtioBlkCount);
         }
+        byte[] nativeBlob = buildNative(config);
+        if (nativeBlob != null) {
+            return nativeBlob;
+        }
+        return buildJava(config);
+    }
+
+    private static byte[] buildNative(Config config) {
+        if (!NativeLoader.isAvailable()) {
+            return null;
+        }
+        int flags = 0;
+        if (config.virtioNetEnabled) flags |= FDT_F_VIRTIO_NET;
+        if (config.virtioConsoleEnabled) flags |= FDT_F_VIRTIO_CONSOLE;
+        if (config.virtioInputEnabled) flags |= FDT_F_VIRTIO_INPUT;
+        if (config.virtioGpuEnabled) flags |= FDT_F_VIRTIO_GPU;
+        if (config.gfxAccelEnabled) flags |= FDT_F_GFX_ACCEL;
+        if (config.ocBridgeEnabled) flags |= FDT_F_OC_BRIDGE;
+        if (config.virtioScsiEnabled) flags |= FDT_F_VIRTIO_SCSI;
+        if (config.virtioSoundEnabled) flags |= FDT_F_VIRTIO_SOUND;
+        if (config.isaSb16Enabled) flags |= FDT_F_ISA_SB16;
+        if (config.edk2Mode) flags |= FDT_F_EDK2;
+        if (config.pflashEnabled) flags |= FDT_F_PFLASH;
+        if (config.fwCfgEnabled) flags |= FDT_F_FW_CFG;
+        if (config.goldfishRtcEnabled) flags |= FDT_F_GOLDFISH_RTC;
+        if (config.pciEcamEnabled) flags |= FDT_F_PCI_ECAM;
+        byte[] seed = new byte[RNG_SEED_BYTES];
+        RNG.nextBytes(seed);
+        try {
+            return NativeCpuBridge.buildFdt(
+                config.ramBase, config.ramSize, config.initrdStart, config.initrdEnd,
+                config.bootargs, config.virtioBlkCount, flags,
+                config.framebufferBase, config.framebufferWidth, config.framebufferHeight,
+                config.numHarts, seed);
+        } catch (UnsatisfiedLinkError | NullPointerException e) {
+            return null;
+        }
+    }
+
+    private static byte[] buildJava(Config config) {
 
         final long ramBase = config.ramBase;
         final long ramSize = config.ramSize;

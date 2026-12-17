@@ -1,5 +1,6 @@
 package com.ocriscv.cpu;
 
+import java.nio.LongBuffer;
 import java.util.Arrays;
 
 import net.minecraft.nbt.NBTTagCompound;
@@ -34,6 +35,8 @@ public final class RiscVCpu {
     }
 
     private final long[] regs = new long[32];
+    private LongBuffer nativeRegsView;
+    private LongBuffer nativeCsrsView;
     private final CsrFile csrs = new CsrFile();
     private final Mmu mmu = new Mmu();
     private final FpUnit fpUnit = new FpUnit();
@@ -62,18 +65,79 @@ public final class RiscVCpu {
     }
 
     public void reset(long entryPc) {
-        Arrays.fill(regs, 0L);
+        if (nativeRegsView != null) {
+            for (int i = 0; i < 32; i++) {
+                nativeRegsView.put(i, 0L);
+            }
+        } else {
+            Arrays.fill(regs, 0L);
+        }
         fpUnit.reset();
         vectorUnit.reset();
         csrs.reset();
         mmu.flushTlb();
-        pc = entryPc;
-        privilege = PRIV_M;
-        hostSbiEnabled = false;
-        pendingEcallLength = 4;
-        reservationValid = false;
-        reservationAddr = 0L;
+        setPc(entryPc);
+        setPrivilege(PRIV_M);
+        setHostSbiEnabledRaw(false);
+        setPendingEcallLength(4);
+        setReservation(false, 0L);
         lastUnhandledTrap = null;
+    }
+
+    /**
+     * Attaches lightweight views over native rv64_cpu_t registers/CSRs. The Java arrays are
+     * copied into the views once at bind time; afterwards all public register/CSR access goes
+     * directly to native memory (single source of truth).
+     */
+    public void attachNativeStateViews(LongBuffer regsView, LongBuffer fregsView,
+                                       LongBuffer vregsView, LongBuffer csrsView) {
+        if (regsView == null || fregsView == null || vregsView == null || csrsView == null) {
+            return;
+        }
+        if (nativeRegsView != null) {
+            detachNativeStateViews();
+        }
+        regsView.put(0, 0L);
+        for (int i = 1; i < 32; i++) {
+            regsView.put(i, getReg(i));
+        }
+        csrsView.put(NativeCpuBridge.CSR_IDX_PC, pc);
+        csrsView.put(NativeCpuBridge.CSR_IDX_PRIVILEGE, privilege);
+        csrsView.put(NativeCpuBridge.CSR_IDX_HOST_SBI_ENABLED, hostSbiEnabled ? 1L : 0L);
+        csrsView.put(NativeCpuBridge.CSR_IDX_RES_VALID, reservationValid ? 1L : 0L);
+        csrsView.put(NativeCpuBridge.CSR_IDX_RES_ADDR, reservationAddr);
+        csrsView.put(NativeCpuBridge.CSR_IDX_PENDING_ECALL_LEN, pendingEcallLength);
+        fpUnit.attachNativeView(fregsView);
+        vectorUnit.attachNativeView(vregsView);
+        csrs.attachNativeView(csrsView);
+        nativeRegsView = regsView;
+        nativeCsrsView = csrsView;
+    }
+
+    public boolean hasNativeStateViews() {
+        return nativeRegsView != null;
+    }
+
+    /** Copies the current native view state back into the Java fallback arrays and detaches. */
+    public void detachNativeStateViews() {
+        if (nativeRegsView == null) {
+            return;
+        }
+        for (int i = 1; i < 32; i++) {
+            regs[i] = nativeRegsView.get(i);
+        }
+        regs[0] = 0L;
+        fpUnit.detachNativeView();
+        vectorUnit.detachNativeView();
+        csrs.detachNativeView();
+        pc = nativeCsrsView.get(NativeCpuBridge.CSR_IDX_PC);
+        privilege = (int) nativeCsrsView.get(NativeCpuBridge.CSR_IDX_PRIVILEGE);
+        hostSbiEnabled = nativeCsrsView.get(NativeCpuBridge.CSR_IDX_HOST_SBI_ENABLED) != 0L;
+        reservationValid = nativeCsrsView.get(NativeCpuBridge.CSR_IDX_RES_VALID) != 0L;
+        reservationAddr = nativeCsrsView.get(NativeCpuBridge.CSR_IDX_RES_ADDR);
+        pendingEcallLength = (int) nativeCsrsView.get(NativeCpuBridge.CSR_IDX_PENDING_ECALL_LEN);
+        nativeRegsView = null;
+        nativeCsrsView = null;
     }
 
     public RamMemory getRam() {
@@ -105,74 +169,122 @@ public final class RiscVCpu {
     }
 
     public int getPrivilege() {
-        return privilege;
+        return nativeCsrsView != null
+            ? (int) nativeCsrsView.get(NativeCpuBridge.CSR_IDX_PRIVILEGE)
+            : privilege;
     }
 
     public void setPrivilege(int privilege) {
         if (privilege != PRIV_U && privilege != PRIV_S && privilege != PRIV_M) {
             throw new IllegalArgumentException("Invalid RISC-V privilege level: " + privilege);
         }
-        this.privilege = privilege;
+        if (nativeCsrsView != null) {
+            nativeCsrsView.put(NativeCpuBridge.CSR_IDX_PRIVILEGE, privilege);
+        } else {
+            this.privilege = privilege;
+        }
     }
 
     public boolean isHostSbiEnabled() {
-        return hostSbiEnabled;
+        return nativeCsrsView != null
+            ? nativeCsrsView.get(NativeCpuBridge.CSR_IDX_HOST_SBI_ENABLED) != 0L
+            : hostSbiEnabled;
     }
 
     public void setHostSbiEnabled(boolean hostSbiEnabled) {
-        this.hostSbiEnabled = hostSbiEnabled;
+        setHostSbiEnabledRaw(hostSbiEnabled);
         if (hostSbiEnabled) {
             csrs.configureHostSbiDelegation();
         }
     }
 
     public void setHostSbiEnabledRaw(boolean hostSbiEnabled) {
-        this.hostSbiEnabled = hostSbiEnabled;
+        if (nativeCsrsView != null) {
+            nativeCsrsView.put(NativeCpuBridge.CSR_IDX_HOST_SBI_ENABLED, hostSbiEnabled ? 1L : 0L);
+        } else {
+            this.hostSbiEnabled = hostSbiEnabled;
+        }
     }
 
     public boolean isReservationValid() {
-        return reservationValid;
+        return nativeCsrsView != null
+            ? nativeCsrsView.get(NativeCpuBridge.CSR_IDX_RES_VALID) != 0L
+            : reservationValid;
     }
 
     public long getReservationAddr() {
-        return reservationAddr;
+        return nativeCsrsView != null
+            ? nativeCsrsView.get(NativeCpuBridge.CSR_IDX_RES_ADDR)
+            : reservationAddr;
     }
 
     public void setReservation(boolean valid, long addr) {
-        this.reservationValid = valid;
-        this.reservationAddr = addr;
+        if (nativeCsrsView != null) {
+            nativeCsrsView.put(NativeCpuBridge.CSR_IDX_RES_VALID, valid ? 1L : 0L);
+            nativeCsrsView.put(NativeCpuBridge.CSR_IDX_RES_ADDR, addr);
+        } else {
+            this.reservationValid = valid;
+            this.reservationAddr = addr;
+        }
     }
 
     public int getPendingEcallLength() {
-        return pendingEcallLength;
+        return nativeCsrsView != null
+            ? (int) nativeCsrsView.get(NativeCpuBridge.CSR_IDX_PENDING_ECALL_LEN)
+            : pendingEcallLength;
     }
 
     public void setPendingEcallLength(int length) {
-        this.pendingEcallLength = (length == 2) ? 2 : 4;
+        int normalized = (length == 2) ? 2 : 4;
+        if (nativeCsrsView != null) {
+            nativeCsrsView.put(NativeCpuBridge.CSR_IDX_PENDING_ECALL_LEN, normalized);
+        } else {
+            this.pendingEcallLength = normalized;
+        }
     }
 
     public long getPc() {
-        return pc;
+        return nativeCsrsView != null
+            ? nativeCsrsView.get(NativeCpuBridge.CSR_IDX_PC)
+            : pc;
     }
 
     public void setPc(long pc) {
-        this.pc = pc;
+        if (nativeCsrsView != null) {
+            nativeCsrsView.put(NativeCpuBridge.CSR_IDX_PC, pc);
+        } else {
+            this.pc = pc;
+        }
     }
 
     public long getReg(int index) {
-        return index == 0 ? 0L : regs[index & 31];
+        int idx = index & 31;
+        if (idx == 0) {
+            return 0L;
+        }
+        return nativeRegsView != null ? nativeRegsView.get(idx) : regs[idx];
     }
 
     public void setReg(int index, long value) {
         int idx = index & 31;
         if (idx != 0) {
-            regs[idx] = value;
+            if (nativeRegsView != null) {
+                nativeRegsView.put(idx, value);
+            } else {
+                regs[idx] = value;
+            }
         }
     }
 
     /** Copies guest x1..x31 from a native snapshot buffer indexed by GPR number. */
     public void setRegsFromNative(long[] src) {
-        System.arraycopy(src, 1, regs, 1, 31);
+        if (nativeRegsView != null) {
+            for (int i = 1; i < 32; i++) {
+                nativeRegsView.put(i, src[i]);
+            }
+        } else {
+            System.arraycopy(src, 1, regs, 1, 31);
+        }
     }
 
     public TrapException getLastUnhandledTrap() {
@@ -187,7 +299,7 @@ public final class RiscVCpu {
      * Advances PC past the ECALL instruction once the host syscall or SBI call has finished.
      */
     public void advancePcAfterEcall() {
-        pc += pendingEcallLength;
+        setPc(getPc() + getPendingEcallLength());
         csrs.incrementRetired();
     }
 
@@ -534,14 +646,14 @@ public final class RiscVCpu {
                 if (funct3 != 0) {
                     throw illegal(insn);
                 }
-                long target = (regs[rs1] + immI(insn)) & ~1L;
+                long target = (getReg(rs1) + immI(insn)) & ~1L;
                 setReg(rd, nextPc);
                 nextPc = target;
                 break;
             }
             case 0x63: { // BRANCH
-                long a = regs[rs1];
-                long b = regs[rs2];
+                long a = getReg(rs1);
+                long b = getReg(rs2);
                 boolean taken;
                 switch (funct3) {
                     case 0:
@@ -571,7 +683,7 @@ public final class RiscVCpu {
                 break;
             }
             case 0x03: { // LOAD
-                long addr = regs[rs1] + immI(insn);
+                long addr = getReg(rs1) + immI(insn);
                 long val;
                 switch (funct3) {
                     case 0:
@@ -604,7 +716,7 @@ public final class RiscVCpu {
             case 0x07: { // LOAD-FP (FLW, FLD) + Vector Load (RVV 1.0)
                 if (funct3 == 2 || funct3 == 3) {
                     fpUnit.requireFpEnabled(csrs, insn, pc);
-                    long addr = regs[rs1] + immI(insn);
+                    long addr = getReg(rs1) + immI(insn);
                     if (funct3 == 2) { // FLW
                         int bits = memRead32(addr);
                         fpUnit.setRawReg(rd, FpUnit.boxFloatBits(bits));
@@ -620,8 +732,8 @@ public final class RiscVCpu {
                 break;
             }
             case 0x23: { // STORE
-                long addr = regs[rs1] + immS(insn);
-                long val = regs[rs2];
+                long addr = getReg(rs1) + immS(insn);
+                long val = getReg(rs2);
                 switch (funct3) {
                     case 0:
                         memWrite8(addr, (int) val);
@@ -643,7 +755,7 @@ public final class RiscVCpu {
             case 0x27: { // STORE-FP (FSW, FSD) + Vector Store (RVV 1.0)
                 if (funct3 == 2 || funct3 == 3) {
                     fpUnit.requireFpEnabled(csrs, insn, pc);
-                    long addr = regs[rs1] + immS(insn);
+                    long addr = getReg(rs1) + immS(insn);
                     if (funct3 == 2) { // FSW
                         memWrite32(addr, (int) fpUnit.getRawReg(rs2));
                     } else { // FSD
@@ -670,7 +782,7 @@ public final class RiscVCpu {
                 break;
             }
             case 0x13: { // OP-IMM (64-bit)
-                long a = regs[rs1];
+                long a = getReg(rs1);
                 long imm = immI(insn);
                 long res;
                 switch (funct3) {
@@ -747,7 +859,7 @@ public final class RiscVCpu {
                 break;
             }
             case 0x1B: { // OP-IMM-32 (RV64I word ops + Zba SLLI.UW + Zbb CLZW/CTZW/CPOPW/RORIW)
-                int a = (int) regs[rs1];
+                int a = (int) getReg(rs1);
                 switch (funct3) {
                     case 0: // ADDIW
                         setReg(rd, (long) (a + (int) immI(insn)));
@@ -758,7 +870,7 @@ public final class RiscVCpu {
                         if (funct7 == 0x00) { // SLLIW
                             setReg(rd, (long) (a << (rs2 & 0x1F)));
                         } else if (top6 == 0x02) { // SLLI.UW (Zba: full 64-bit result, 6-bit shamt)
-                            setReg(rd, (regs[rs1] & 0xFFFF_FFFFL) << (imm12 & 0x3F));
+                            setReg(rd, (getReg(rs1) & 0xFFFF_FFFFL) << (imm12 & 0x3F));
                         } else if (imm12 == 0x600) { // CLZW
                             setReg(rd, (long) Integer.numberOfLeadingZeros(a));
                         } else if (imm12 == 0x601) { // CTZW
@@ -787,8 +899,8 @@ public final class RiscVCpu {
                 break;
             }
             case 0x33: { // OP (64-bit R-type + RV64M + Zba/Zbb/Zbs)
-                long a = regs[rs1];
-                long b = regs[rs2];
+                long a = getReg(rs1);
+                long b = getReg(rs2);
                 long res;
                 if (funct7 == 0x01) {
                     res = executeMulDiv64(funct3, a, b, insn);
@@ -800,20 +912,20 @@ public final class RiscVCpu {
             }
             case 0x3B: { // OP-32 (RV64I/M word R-type + Zba *.UW + Zbb ZEXT.H/ROLW/RORW)
                 if (funct7 == 0x04 && funct3 == 0) { // ADD.UW (Zba: full 64-bit)
-                    setReg(rd, (regs[rs1] & 0xFFFF_FFFFL) + regs[rs2]);
+                    setReg(rd, (getReg(rs1) & 0xFFFF_FFFFL) + getReg(rs2));
                     break;
                 }
                 if (funct7 == 0x10 && (funct3 == 2 || funct3 == 4 || funct3 == 6)) { // SH{1,2,3}ADD.UW (Zba)
                     int sh = funct3 >>> 1;
-                    setReg(rd, ((regs[rs1] & 0xFFFF_FFFFL) << sh) + regs[rs2]);
+                    setReg(rd, ((getReg(rs1) & 0xFFFF_FFFFL) << sh) + getReg(rs2));
                     break;
                 }
                 if (funct7 == 0x04 && funct3 == 4 && rs2 == 0) { // ZEXT.H (Zbb on RV64)
-                    setReg(rd, regs[rs1] & 0xFFFFL);
+                    setReg(rd, getReg(rs1) & 0xFFFFL);
                     break;
                 }
-                int a = (int) regs[rs1];
-                int b = (int) regs[rs2];
+                int a = (int) getReg(rs1);
+                int b = (int) getReg(rs2);
                 int res;
                 if (funct7 == 0x01) {
                     res = executeMulDiv32(funct3, a, b, insn);
@@ -1119,7 +1231,7 @@ public final class RiscVCpu {
                 throw illegal(insn);
             }
 
-        long addr = regs[rs1];
+        long addr = getReg(rs1);
         boolean translate = needsDataTranslation();
 
         if (funct3 == 2) { // 32-bit .W
@@ -1142,7 +1254,7 @@ public final class RiscVCpu {
                 boolean ok = reservationValid && reservationAddr == pa;
                 reservationValid = false;
                 if (ok) {
-                    bus.write32(pa, (int) regs[rs2]);
+                    bus.write32(pa, (int) getReg(rs2));
                     setReg(rd, 0L);
                 } else {
                     setReg(rd, 1L);
@@ -1159,7 +1271,7 @@ public final class RiscVCpu {
                 }
                 throw e;
             }
-            int src = (int) regs[rs2];
+            int src = (int) getReg(rs2);
             int newVal;
             switch (funct5) {
                 case 0x01:
@@ -1215,7 +1327,7 @@ public final class RiscVCpu {
                 boolean ok = reservationValid && reservationAddr == pa;
                 reservationValid = false;
                 if (ok) {
-                    bus.write64(pa, regs[rs2]);
+                    bus.write64(pa, getReg(rs2));
                     setReg(rd, 0L);
                 } else {
                     setReg(rd, 1L);
@@ -1232,7 +1344,7 @@ public final class RiscVCpu {
                 }
                 throw e;
             }
-            long src = regs[rs2];
+            long src = getReg(rs2);
             long newVal;
             switch (funct5) {
                 case 0x01:
@@ -1277,7 +1389,7 @@ public final class RiscVCpu {
         try {
             switch (funct3) {
                 case 1: { // CSRRW
-                    long src = regs[rs1];
+                    long src = getReg(rs1);
                     long oldVal = (rd != 0) ? csrs.read(csr, pc, privilege) : 0L;
                     csrs.write(csr, src, pc, privilege);
                     wrote = true;
@@ -1285,7 +1397,7 @@ public final class RiscVCpu {
                     break;
                 }
                 case 2: { // CSRRS
-                    long src = regs[rs1];
+                    long src = getReg(rs1);
                     long oldVal = csrs.read(csr, pc, privilege);
                     if (rs1 != 0) {
                         csrs.write(csr, oldVal | src, pc, privilege);
@@ -1295,7 +1407,7 @@ public final class RiscVCpu {
                     break;
                 }
                 case 3: { // CSRRC
-                    long src = regs[rs1];
+                    long src = getReg(rs1);
                     long oldVal = csrs.read(csr, pc, privilege);
                     if (rs1 != 0) {
                         csrs.write(csr, oldVal & ~src, pc, privilege);
@@ -1400,14 +1512,14 @@ public final class RiscVCpu {
      */
     public void saveStateWithoutRam(NBTTagCompound nbt) {
         for (int i = 1; i < 32; i++) {
-            nbt.setLong("x" + i, regs[i]);
+            nbt.setLong("x" + i, getReg(i));
         }
-        nbt.setLong("pc", pc);
-        nbt.setInteger("priv", privilege);
-        nbt.setBoolean("hostSbi", hostSbiEnabled);
-        nbt.setInteger("pendingEcallLen", pendingEcallLength);
-        nbt.setBoolean("resValid", reservationValid);
-        nbt.setLong("resAddr", reservationAddr);
+        nbt.setLong("pc", getPc());
+        nbt.setInteger("priv", getPrivilege());
+        nbt.setBoolean("hostSbi", isHostSbiEnabled());
+        nbt.setInteger("pendingEcallLen", getPendingEcallLength());
+        nbt.setBoolean("resValid", isReservationValid());
+        nbt.setLong("resAddr", getReservationAddr());
 
         NBTTagCompound fpTag = new NBTTagCompound();
         fpUnit.save(fpTag);
@@ -1431,17 +1543,16 @@ public final class RiscVCpu {
      * Restores all architectural CPU state without reading inline RAM from {@code nbt}.
      */
     public void loadStateWithoutRam(NBTTagCompound nbt) {
-        regs[0] = 0L;
+        setReg(0, 0L);
         for (int i = 1; i < 32; i++) {
-            regs[i] = nbt.getLong("x" + i);
+            setReg(i, nbt.getLong("x" + i));
         }
-        pc = nbt.getLong("pc");
+        setPc(nbt.getLong("pc"));
         int loadedPriv = nbt.hasKey("priv") ? nbt.getInteger("priv") : PRIV_M;
-        privilege = (loadedPriv == PRIV_U || loadedPriv == PRIV_S || loadedPriv == PRIV_M) ? loadedPriv : PRIV_M;
-        hostSbiEnabled = nbt.getBoolean("hostSbi");
-        pendingEcallLength = nbt.hasKey("pendingEcallLen") ? nbt.getInteger("pendingEcallLen") : 4;
-        reservationValid = nbt.getBoolean("resValid");
-        reservationAddr = nbt.getLong("resAddr");
+        setPrivilege((loadedPriv == PRIV_U || loadedPriv == PRIV_S || loadedPriv == PRIV_M) ? loadedPriv : PRIV_M);
+        setHostSbiEnabledRaw(nbt.getBoolean("hostSbi"));
+        setPendingEcallLength(nbt.hasKey("pendingEcallLen") ? nbt.getInteger("pendingEcallLen") : 4);
+        setReservation(nbt.getBoolean("resValid"), nbt.getLong("resAddr"));
 
         fpUnit.reset();
         if (nbt.hasKey("fp")) {

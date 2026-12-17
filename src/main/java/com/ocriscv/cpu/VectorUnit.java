@@ -1,5 +1,6 @@
 package com.ocriscv.cpu;
 
+import java.nio.LongBuffer;
 import java.util.Arrays;
 
 import net.minecraft.nbt.NBTTagCompound;
@@ -21,38 +22,75 @@ public final class VectorUnit {
     public static final int VREG_LONGS = VREG_COUNT * LONGS_PER_VREG; // 64 longs total (512 bytes)
 
     private final long[] vregs = new long[VREG_LONGS];
+    private LongBuffer nativeView;
+
+    public void attachNativeView(LongBuffer view) {
+        if (view == null) {
+            return;
+        }
+        for (int i = 0; i < VREG_LONGS; i++) {
+            view.put(i, vregs[i]);
+        }
+        nativeView = view;
+    }
+
+    public void detachNativeView() {
+        if (nativeView == null) {
+            return;
+        }
+        for (int i = 0; i < VREG_LONGS; i++) {
+            vregs[i] = nativeView.get(i);
+        }
+        nativeView = null;
+    }
 
     public void reset() {
-        Arrays.fill(vregs, 0L);
+        if (nativeView != null) {
+            for (int i = 0; i < VREG_LONGS; i++) {
+                nativeView.put(i, 0L);
+            }
+        } else {
+            Arrays.fill(vregs, 0L);
+        }
     }
 
     public long getRawLong(int index) {
-        return vregs[index & (VREG_LONGS - 1)];
+        int idx = index & (VREG_LONGS - 1);
+        return nativeView != null ? nativeView.get(idx) : vregs[idx];
     }
 
     public void setRawLong(int index, long value) {
-        vregs[index & (VREG_LONGS - 1)] = value;
+        int idx = index & (VREG_LONGS - 1);
+        if (nativeView != null) {
+            nativeView.put(idx, value);
+        } else {
+            vregs[idx] = value;
+        }
     }
 
     public void setRawLongs(long[] src) {
-        System.arraycopy(src, 0, vregs, 0, VREG_LONGS);
+        if (nativeView != null) {
+            for (int i = 0; i < VREG_LONGS; i++) {
+                nativeView.put(i, src[i]);
+            }
+        } else {
+            System.arraycopy(src, 0, vregs, 0, VREG_LONGS);
+        }
     }
 
     public void save(NBTTagCompound nbt) {
         for (int i = 0; i < VREG_LONGS; i++) {
-            if (vregs[i] != 0L) {
-                nbt.setLong("v" + i, vregs[i]);
+            long v = getRawLong(i);
+            if (v != 0L) {
+                nbt.setLong("v" + i, v);
             }
         }
     }
 
     public void load(NBTTagCompound nbt) {
-        Arrays.fill(vregs, 0L);
         for (int i = 0; i < VREG_LONGS; i++) {
             String key = "v" + i;
-            if (nbt.hasKey(key)) {
-                vregs[i] = nbt.getLong(key);
-            }
+            setRawLong(i, nbt.hasKey(key) ? nbt.getLong(key) : 0L);
         }
     }
 

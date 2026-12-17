@@ -5,11 +5,21 @@ import java.util.Arrays;
 import net.minecraft.nbt.NBTTagCompound;
 
 import com.ocriscv.cpu.CsrFile;
+import com.ocriscv.cpu.NativeCpuBridge;
+import com.ocriscv.cpu.NativeLoader;
 
 /**
  * SiFive Platform-Level Interrupt Controller (PLIC) compatible with QEMU {@code virt} for 1..8
  * symmetric harts ({@code 2 * numHarts} contexts: context {@code 2*h} = hart {@code h} M-mode
  * {@code MEIP}, context {@code 2*h + 1} = hart {@code h} S-mode {@code SEIP}).
+ *
+ * <p>
+ * When the native library is available, all PLIC register dispatch, priority/enable/threshold
+ * arbitration, pending/claimed state and MMIO semantics run in the pure-C
+ * {@code ocriscv_plic_t} core through {@link NativeCpuBridge}; this class is a thin Java/JNI
+ * binding that only synchronizes MIP lines into attached {@link CsrFile}s and notifies
+ * {@link HartWakeListener}s. A pure-Java implementation remains as a fallback on platforms
+ * without the native library.
  *
  * <p>
  * Supports 63 external IRQ sources ({@code 1..63}, source 0 reserved; covers the PCIe INTx
@@ -63,6 +73,7 @@ public final class PlicDevice implements MmioDevice {
 
     private final int numHarts;
     private final int numContexts;
+    private final long nativeHandle;
     private final int[] priorities = new int[NUM_SOURCES];
     private final long[] enables;
     private final int[] thresholds;
@@ -89,6 +100,32 @@ public final class PlicDevice implements MmioDevice {
         this.attachedCsrs = new CsrFile[this.numHarts];
         this.lastMeip = new boolean[this.numHarts];
         this.lastSeip = new boolean[this.numHarts];
+        long handle = 0L;
+        if (NativeLoader.isAvailable()) {
+            try {
+                handle = NativeCpuBridge.plicCreate(this.numHarts);
+            } catch (UnsatisfiedLinkError | NullPointerException e) {
+                handle = 0L;
+            }
+        }
+        this.nativeHandle = handle;
+    }
+
+    private boolean useNative() {
+        return nativeHandle != 0L;
+    }
+
+    @Override
+    protected void finalize() throws Throwable {
+        long h = nativeHandle;
+        if (h != 0L) {
+            try {
+                NativeCpuBridge.plicDestroy(h);
+            } catch (Throwable ignored) {
+                // JVM shutdown or partially unloaded native library.
+            }
+        }
+        super.finalize();
     }
 
     public int getNumHarts() {
@@ -104,6 +141,9 @@ public final class PlicDevice implements MmioDevice {
     }
 
     public long getStateVersion() {
+        if (useNative()) {
+            return NativeCpuBridge.plicStateVersion(nativeHandle);
+        }
         return stateVersion;
     }
 
@@ -125,6 +165,14 @@ public final class PlicDevice implements MmioDevice {
         if (hartId < 0 || hartId >= numHarts) {
             return;
         }
+        if (useNative()) {
+            attachedCsrs[hartId] = csrs;
+            NativeCpuBridge.plicNoteAttach(nativeHandle);
+            if (csrs != null) {
+                syncHartNativeLocked(hartId, false);
+            }
+            return;
+        }
         attachedCsrs[hartId] = csrs;
         stateVersion++;
         if (csrs != null) {
@@ -137,6 +185,11 @@ public final class PlicDevice implements MmioDevice {
      */
     public synchronized void setIrqLevel(int irq, boolean high) {
         if (irq < 1 || irq >= NUM_SOURCES) {
+            return;
+        }
+        if (useNative()) {
+            NativeCpuBridge.plicSetIrqLevel(nativeHandle, irq, high);
+            syncAllNativeLocked(high);
             return;
         }
         long bit = 1L << irq;
@@ -161,10 +214,16 @@ public final class PlicDevice implements MmioDevice {
         if (irq < 1 || irq >= NUM_SOURCES) {
             return false;
         }
+        if (useNative()) {
+            return NativeCpuBridge.plicIsIrqPending(nativeHandle, irq);
+        }
         return (irqPending & (1L << irq)) != 0L;
     }
 
     public synchronized boolean hasPendingForContext(int ctx) {
+        if (useNative()) {
+            return NativeCpuBridge.plicHasPendingForContext(nativeHandle, ctx);
+        }
         return findHighestPending(ctx) != 0;
     }
 
@@ -172,6 +231,9 @@ public final class PlicDevice implements MmioDevice {
     public synchronized long getPendingMipBitsForHart(int hartId) {
         if (hartId < 0 || hartId >= numHarts) {
             return 0L;
+        }
+        if (useNative()) {
+            return NativeCpuBridge.plicPendingMipBits(nativeHandle, hartId);
         }
         long bits = 0L;
         if (findHighestPending(hartId * 2) != 0) {
@@ -192,14 +254,14 @@ public final class PlicDevice implements MmioDevice {
             return 0;
         }
         int bestIrq = 0;
-        int bestPrio = thresholds[ctx];
+        int bestPri = thresholds[ctx];
         for (int irq = 1; irq < NUM_SOURCES; irq++) {
             if ((eligible & (1L << irq)) == 0L) {
                 continue;
             }
             int prio = priorities[irq];
-            if (prio != 0 && Integer.compareUnsigned(prio, bestPrio) > 0) {
-                bestPrio = prio;
+            if (prio != 0 && Integer.compareUnsigned(prio, bestPri) > 0) {
+                bestPri = prio;
                 bestIrq = irq;
             }
         }
@@ -255,6 +317,34 @@ public final class PlicDevice implements MmioDevice {
                 csrs.clearMipBits(clearBits);
             }
         }
+        notifyHartIfNeeded(hartId, meip, seip, setBits, clearBits, forceWakeIfPending);
+    }
+
+    private void syncAllNativeLocked(boolean forceWakeIfPending) {
+        for (int h = 0; h < numHarts; h++) {
+            syncHartNativeLocked(h, forceWakeIfPending);
+        }
+    }
+
+    private void syncHartNativeLocked(int hartId, boolean forceWakeIfPending) {
+        boolean meip = NativeCpuBridge.plicHasPendingForContext(nativeHandle, hartId * 2);
+        boolean seip = NativeCpuBridge.plicHasPendingForContext(nativeHandle, hartId * 2 + 1);
+        long setBits = (meip ? CsrFile.MIP_MEIP : 0L) | (seip ? CsrFile.MIP_SEIP : 0L);
+        long clearBits = (meip ? 0L : CsrFile.MIP_MEIP) | (seip ? 0L : CsrFile.MIP_SEIP);
+        CsrFile csrs = attachedCsrs[hartId];
+        if (csrs != null) {
+            if (setBits != 0L) {
+                csrs.setMipBits(setBits);
+            }
+            if (clearBits != 0L) {
+                csrs.clearMipBits(clearBits);
+            }
+        }
+        notifyHartIfNeeded(hartId, meip, seip, setBits, clearBits, forceWakeIfPending);
+    }
+
+    private void notifyHartIfNeeded(int hartId, boolean meip, boolean seip, long setBits,
+        long clearBits, boolean forceWakeIfPending) {
         boolean changed = (meip != lastMeip[hartId]) || (seip != lastSeip[hartId]);
         lastMeip[hartId] = meip;
         lastSeip[hartId] = seip;
@@ -280,11 +370,33 @@ public final class PlicDevice implements MmioDevice {
             return;
         }
         attachedCsrs[hartId] = csrs;
+        if (useNative()) {
+            syncHartNativeLocked(hartId, false);
+            return;
+        }
         updateHartCsrsLocked(hartId, csrs, false);
+    }
+
+    private boolean isContextClaimOffset(long offset) {
+        if (offset < CONTEXT_BASE_OFFSET ||
+            offset >= CONTEXT_BASE_OFFSET + (long) numContexts * CONTEXT_STRIDE) {
+            return false;
+        }
+        long rel = offset - CONTEXT_BASE_OFFSET;
+        return (rel % CONTEXT_STRIDE) == 4L;
     }
 
     @Override
     public synchronized int read8(long offset) {
+        if (useNative()) {
+            long aligned = offset & ~3L;
+            int word = NativeCpuBridge.plicRead32(nativeHandle, aligned);
+            if (word != 0 && isContextClaimOffset(aligned)) {
+                syncAllNativeLocked(false);
+            }
+            int shift = (int) ((offset & 3L) * 8L);
+            return (word >>> shift) & 0xFF;
+        }
         int word = read32(offset & ~3L);
         int shift = (int) ((offset & 3L) * 8L);
         return (word >>> shift) & 0xFF;
@@ -292,6 +404,15 @@ public final class PlicDevice implements MmioDevice {
 
     @Override
     public synchronized int read16(long offset) {
+        if (useNative()) {
+            long aligned = offset & ~3L;
+            int word = NativeCpuBridge.plicRead32(nativeHandle, aligned);
+            if (word != 0 && isContextClaimOffset(aligned)) {
+                syncAllNativeLocked(false);
+            }
+            int shift = (int) ((offset & 2L) * 8L);
+            return (word >>> shift) & 0xFFFF;
+        }
         int word = read32(offset & ~3L);
         int shift = (int) ((offset & 2L) * 8L);
         return (word >>> shift) & 0xFFFF;
@@ -299,6 +420,13 @@ public final class PlicDevice implements MmioDevice {
 
     @Override
     public synchronized int read32(long offset) {
+        if (useNative()) {
+            int v = NativeCpuBridge.plicRead32(nativeHandle, offset);
+            if (v != 0 && isContextClaimOffset(offset)) {
+                syncAllNativeLocked(false);
+            }
+            return v;
+        }
         if (offset >= PRIORITY_BASE && offset < PRIORITY_BASE + (long) NUM_SOURCES * 4L && (offset & 3L) == 0L) {
             int irq = (int) (offset >>> 2);
             return irq == 0 ? 0 : priorities[irq];
@@ -338,6 +466,11 @@ public final class PlicDevice implements MmioDevice {
 
     @Override
     public synchronized long read64(long offset) {
+        if (useNative()) {
+            long lo = read32(offset) & 0xFFFF_FFFFL;
+            long hi = read32(offset + 4L) & 0xFFFF_FFFFL;
+            return lo | (hi << 32);
+        }
         long lo = read32(offset) & 0xFFFF_FFFFL;
         long hi = read32(offset + 4L) & 0xFFFF_FFFFL;
         return lo | (hi << 32);
@@ -363,6 +496,39 @@ public final class PlicDevice implements MmioDevice {
 
     @Override
     public synchronized void write32(long offset, int value) {
+        if (useNative()) {
+            NativeCpuBridge.plicWrite32(nativeHandle, offset, value);
+            if (offset < (long) NUM_SOURCES * 4L && (offset & 3L) == 0L) {
+                int irq = (int) (offset >>> 2);
+                if (irq > 0) {
+                    syncAllNativeLocked(false);
+                }
+                return;
+            }
+            if (offset >= ENABLE_BASE_OFFSET &&
+                offset < ENABLE_BASE_OFFSET + (long) numContexts * ENABLE_CONTEXT_STRIDE) {
+                long rel = offset - ENABLE_BASE_OFFSET;
+                int ctx = (int) (rel / ENABLE_CONTEXT_STRIDE);
+                long sub = rel % ENABLE_CONTEXT_STRIDE;
+                if (sub == 0L || sub == 4L) {
+                    syncHartNativeLocked(ctx >>> 1, false);
+                }
+                return;
+            }
+            if (offset >= CONTEXT_BASE_OFFSET &&
+                offset < CONTEXT_BASE_OFFSET + (long) numContexts * CONTEXT_STRIDE) {
+                long rel = offset - CONTEXT_BASE_OFFSET;
+                int ctx = (int) (rel / CONTEXT_STRIDE);
+                long sub = rel % CONTEXT_STRIDE;
+                if (sub == 0L) {
+                    syncHartNativeLocked(ctx >>> 1, false);
+                } else if (sub == 4L && value >= 1 && value < NUM_SOURCES) {
+                    boolean forceWake = NativeCpuBridge.plicIsIrqLevel(nativeHandle, value);
+                    syncAllNativeLocked(forceWake);
+                }
+            }
+            return;
+        }
         if (offset >= PRIORITY_BASE && offset < PRIORITY_BASE + (long) NUM_SOURCES * 4L && (offset & 3L) == 0L) {
             int irq = (int) (offset >>> 2);
             if (irq > 0) {
@@ -413,12 +579,28 @@ public final class PlicDevice implements MmioDevice {
 
     @Override
     public synchronized void write64(long offset, long value) {
+        if (useNative()) {
+            write32(offset, (int) value);
+            write32(offset + 4L, (int) (value >>> 32));
+            return;
+        }
         write32(offset, (int) value);
         write32(offset + 4L, (int) (value >>> 32));
     }
 
     @Override
     public synchronized void reset() {
+        if (useNative()) {
+            NativeCpuBridge.plicReset(nativeHandle);
+            Arrays.fill(lastMeip, false);
+            Arrays.fill(lastSeip, false);
+            for (int h = 0; h < numHarts; h++) {
+                if (attachedCsrs[h] != null) {
+                    attachedCsrs[h].clearMipBits(CsrFile.MIP_MEIP | CsrFile.MIP_SEIP);
+                }
+            }
+            return;
+        }
         Arrays.fill(priorities, 0);
         Arrays.fill(enables, 0L);
         Arrays.fill(thresholds, 0);
@@ -437,6 +619,25 @@ public final class PlicDevice implements MmioDevice {
 
     @Override
     public synchronized void save(NBTTagCompound nbt) {
+        if (useNative()) {
+            int[] pri = new int[NUM_SOURCES];
+            int[] enLo = new int[numContexts];
+            int[] enHi = new int[numContexts];
+            int[] th = new int[numContexts];
+            long[] irq = new long[3];
+            NativeCpuBridge.plicExportState(nativeHandle, pri, enLo, enHi, th, irq);
+            nbt.setIntArray(NBT_PRIORITIES, pri);
+            nbt.setIntArray(NBT_ENABLES, enLo);
+            nbt.setIntArray(NBT_ENABLES_HI, enHi);
+            nbt.setIntArray(NBT_THRESHOLDS, th);
+            nbt.setInteger(NBT_LEVELS, (int) irq[0]);
+            nbt.setInteger(NBT_PENDING, (int) irq[1]);
+            nbt.setInteger(NBT_CLAIMED, (int) irq[2]);
+            nbt.setInteger(NBT_LEVELS_HI, (int) (irq[0] >>> 32));
+            nbt.setInteger(NBT_PENDING_HI, (int) (irq[1] >>> 32));
+            nbt.setInteger(NBT_CLAIMED_HI, (int) (irq[2] >>> 32));
+            return;
+        }
         nbt.setIntArray(NBT_PRIORITIES, Arrays.copyOf(priorities, priorities.length));
         int[] enLo = new int[numContexts];
         int[] enHi = new int[numContexts];
@@ -458,6 +659,41 @@ public final class PlicDevice implements MmioDevice {
 
     @Override
     public synchronized void load(NBTTagCompound nbt) {
+        if (useNative()) {
+            int[] pri = new int[NUM_SOURCES];
+            int[] savedPrios = nbt.getIntArray(NBT_PRIORITIES);
+            if (savedPrios != null) {
+                System.arraycopy(savedPrios, 0, pri, 0, Math.min(savedPrios.length, pri.length));
+                pri[0] = 0;
+            }
+            int[] enLo = new int[numContexts];
+            int[] enHi = new int[numContexts];
+            int[] savedEnables = nbt.getIntArray(NBT_ENABLES);
+            int[] savedEnablesHi = nbt.getIntArray(NBT_ENABLES_HI);
+            if (savedEnables != null) {
+                for (int i = 0; i < Math.min(savedEnables.length, numContexts); i++) {
+                    enLo[i] = savedEnables[i];
+                }
+            }
+            if (savedEnablesHi != null) {
+                for (int i = 0; i < Math.min(savedEnablesHi.length, numContexts); i++) {
+                    enHi[i] = savedEnablesHi[i];
+                }
+            }
+            int[] th = new int[numContexts];
+            int[] savedThresholds = nbt.getIntArray(NBT_THRESHOLDS);
+            if (savedThresholds != null) {
+                System.arraycopy(savedThresholds, 0, th, 0, Math.min(savedThresholds.length, th.length));
+            }
+            long levels = combineWords(nbt.getInteger(NBT_LEVELS), nbt.getInteger(NBT_LEVELS_HI));
+            long pending = combineWords(nbt.getInteger(NBT_PENDING), nbt.getInteger(NBT_PENDING_HI));
+            long claimed = combineWords(nbt.getInteger(NBT_CLAIMED), nbt.getInteger(NBT_CLAIMED_HI));
+            NativeCpuBridge.plicImportState(nativeHandle, pri, enLo, enHi, th, levels, pending, claimed);
+            Arrays.fill(lastMeip, false);
+            Arrays.fill(lastSeip, false);
+            syncAllNativeLocked(false);
+            return;
+        }
         Arrays.fill(priorities, 0);
         int[] savedPrios = nbt.getIntArray(NBT_PRIORITIES);
         if (savedPrios != null) {

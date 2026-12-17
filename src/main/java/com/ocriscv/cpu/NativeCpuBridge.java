@@ -339,6 +339,57 @@ public final class NativeCpuBridge {
 
     public static native void nativeFillPFlash(long handle, int slot, int offset, int len, byte fillByte);
 
+    // Pure-C FDT v17 builder and PLIC core thin bindings.
+    public static native byte[] buildFdt(long ramBase, long ramSize, long initrdStart, long initrdEnd,
+        String bootargs, int virtioBlkCount, int flags, long framebufferBase, int framebufferWidth,
+        int framebufferHeight, int numHarts, byte[] rngSeed);
+
+    public static native long plicCreate(int numHarts);
+
+    public static native void plicDestroy(long handle);
+
+    public static native int plicNumHarts(long handle);
+
+    public static native int plicNumContexts(long handle);
+
+    public static native long plicStateVersion(long handle);
+
+    public static native void plicNoteAttach(long handle);
+
+    public static native void plicSetIrqLevel(long handle, int irq, boolean high);
+
+    public static native boolean plicIsIrqPending(long handle, int irq);
+
+    public static native boolean plicIsIrqLevel(long handle, int irq);
+
+    public static native boolean plicHasPendingForContext(long handle, int ctx);
+
+    public static native long plicPendingMipBits(long handle, int hart);
+
+    public static native int plicRead8(long handle, long offset);
+
+    public static native int plicRead16(long handle, long offset);
+
+    public static native int plicRead32(long handle, long offset);
+
+    public static native long plicRead64(long handle, long offset);
+
+    public static native void plicWrite8(long handle, long offset, int value);
+
+    public static native void plicWrite16(long handle, long offset, int value);
+
+    public static native void plicWrite32(long handle, long offset, int value);
+
+    public static native void plicWrite64(long handle, long offset, long value);
+
+    public static native void plicReset(long handle);
+
+    public static native void plicExportState(long handle, int[] priorities, int[] enablesLo,
+        int[] enablesHi, int[] thresholds, long[] irqBits);
+
+    public static native void plicImportState(long handle, int[] priorities, int[] enablesLo,
+        int[] enablesHi, int[] thresholds, long levels, long pending, long claimed);
+
     public static void configurePFlash(long handle, int slot, long base, long size, byte[] defaultFillPer64k) {
         if (handle == 0L || !NativeLoader.isAvailable()) {
             return;

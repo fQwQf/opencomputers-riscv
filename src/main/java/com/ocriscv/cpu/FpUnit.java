@@ -1,6 +1,7 @@
 package com.ocriscv.cpu;
 
 import java.math.BigDecimal;
+import java.nio.LongBuffer;
 import java.util.Arrays;
 
 import net.minecraft.nbt.NBTTagCompound;
@@ -25,37 +26,76 @@ public final class FpUnit {
     static final long SIGN_MASK_D = 0x8000_0000_0000_0000L;
 
     private final long[] fregs = new long[32];
+    private LongBuffer nativeView;
+
+    public void attachNativeView(LongBuffer view) {
+        if (view == null) {
+            return;
+        }
+        for (int i = 0; i < 32; i++) {
+            view.put(i, fregs[i]);
+        }
+        nativeView = view;
+    }
+
+    public void detachNativeView() {
+        if (nativeView == null) {
+            return;
+        }
+        for (int i = 0; i < 32; i++) {
+            fregs[i] = nativeView.get(i);
+        }
+        nativeView = null;
+    }
 
     public void reset() {
-        Arrays.fill(fregs, 0L);
+        if (nativeView != null) {
+            for (int i = 0; i < 32; i++) {
+                nativeView.put(i, 0L);
+            }
+        } else {
+            Arrays.fill(fregs, 0L);
+        }
     }
 
     public long getRawReg(int index) {
-        return fregs[index & 31];
+        int idx = index & 31;
+        return nativeView != null ? nativeView.get(idx) : fregs[idx];
     }
 
     public void setRawReg(int index, long bits) {
-        fregs[index & 31] = bits;
+        int idx = index & 31;
+        if (nativeView != null) {
+            nativeView.put(idx, bits);
+        } else {
+            fregs[idx] = bits;
+        }
     }
 
     public void setRawRegs(long[] src) {
-        System.arraycopy(src, 0, fregs, 0, 32);
+        if (nativeView != null) {
+            for (int i = 0; i < 32; i++) {
+                nativeView.put(i, src[i]);
+            }
+        } else {
+            System.arraycopy(src, 0, fregs, 0, 32);
+        }
     }
 
     public float getFloat(int index) {
-        return unboxFloat(fregs[index & 31]);
+        return unboxFloat(getRawReg(index));
     }
 
     public void setFloat(int index, float val) {
-        fregs[index & 31] = boxFloat(val);
+        setRawReg(index, boxFloat(val));
     }
 
     public double getDouble(int index) {
-        return Double.longBitsToDouble(fregs[index & 31]);
+        return Double.longBitsToDouble(getRawReg(index));
     }
 
     public void setDouble(int index, double val) {
-        fregs[index & 31] = Double.doubleToRawLongBits(val);
+        setRawReg(index, Double.doubleToRawLongBits(val));
     }
 
     public static long boxFloatBits(int bits) {
@@ -925,13 +965,13 @@ public final class FpUnit {
 
     public void save(NBTTagCompound nbt) {
         for (int i = 0; i < 32; i++) {
-            nbt.setLong("f" + i, fregs[i]);
+            nbt.setLong("f" + i, getRawReg(i));
         }
     }
 
     public void load(NBTTagCompound nbt) {
         for (int i = 0; i < 32; i++) {
-            fregs[i] = nbt.getLong("f" + i);
+            setRawReg(i, nbt.getLong("f" + i));
         }
     }
 }

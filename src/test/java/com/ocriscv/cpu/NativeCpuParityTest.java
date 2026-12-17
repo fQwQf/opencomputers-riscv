@@ -318,6 +318,54 @@ public class NativeCpuParityTest {
     }
 
     @Test
+    public void testNativeStateViewsDirectAccessConsistency() throws Exception {
+        final int ramSize = 256 * 1024;
+        NativeExecutionSession session = new NativeExecutionSession(BASE, ramSize);
+        RamMemory ram = new RamMemory(BASE, ramSize);
+        RiscVCpu cpu = new RiscVCpu(ram);
+        try {
+            session.setJitEnabled(true);
+            ram.attachNativeSession(session);
+            // addi x5,x0,42 ; addi x6,x5,1 ; addi x8,x7,1
+            ram.write32(BASE, encI(0x13, 5, 0, 0, 42));
+            ram.write32(BASE + 4, encI(0x13, 6, 0, 5, 1));
+            ram.write32(BASE + 8, encI(0x13, 8, 0, 7, 1));
+            cpu.setPc(BASE);
+            cpu.setReg(5, 0);
+            cpu.setReg(6, 0);
+            cpu.setReg(7, 0x1234_5678L);
+            cpu.getCsrs().setMscratch(0x1122_3344_5566_7788L);
+            session.pushCpuStateToNative(cpu);
+            assertEquals(0x1122_3344_5566_7788L, cpu.getCsrs().getMscratch());
+            PhysicalBus bus = new PhysicalBus(ram);
+            NativeExecutionSession.SliceResult r1 = session.runHartBatch(
+                0, cpu, bus, null, null, null, 2, 0L, 0L, null, false);
+            assertEquals(NativeCpuBridge.EXIT_BUDGET, r1.exitCode);
+            // Views reflect native execution without any runBatch pull/copy.
+            assertEquals(42L, cpu.getReg(5));
+            assertEquals(43L, cpu.getReg(6));
+            assertEquals(BASE + 8L, cpu.getPc());
+            // Java writes through the same lightweight views are visible to native next slice.
+            cpu.setReg(7, 0xCAFE_BABEL);
+            cpu.getCsrs().setMscratch(0xAAA_BBBB_CCCC_DDDDL);
+            NativeExecutionSession.SliceResult r2 = session.runHartBatch(
+                0, cpu, bus, null, null, null, 1, 0L, 0L, null, false);
+            assertEquals(NativeCpuBridge.EXIT_BUDGET, r2.exitCode);
+            assertEquals(0xCAFE_BABFL, cpu.getReg(8));
+            assertEquals(0xAAA_BBBB_CCCC_DDDDL, cpu.getCsrs().getMscratch());
+            // NBT save/load uses getters/setters transparently while attached.
+            NBTTagCompound nbt = new NBTTagCompound();
+            cpu.saveStateWithoutRam(nbt);
+            assertEquals(0xCAFE_BABFL, nbt.getLong("x8"));
+            assertEquals(0x1122_3344_5566_7788L,
+                nbt.getCompoundTag("csrs").getLong("mscratch"));
+        } finally {
+            ram.detachNativeHandle();
+            session.close();
+        }
+    }
+
+    @Test
     public void testRiscVArchitectureNativeJitFlag() {
         final MachineHost host = (MachineHost) Proxy.newProxyInstance(
             MachineHost.class.getClassLoader(),
