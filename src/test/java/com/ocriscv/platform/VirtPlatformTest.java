@@ -739,11 +739,12 @@ public class VirtPlatformTest {
         Map<String, byte[]> cpus = tree.get("/cpus");
         assertNotNull(cpus);
         assertEquals((int) ClintDevice.TIMEBASE_HZ, readBe32(cpus.get("timebase-frequency"), 0));
+        assertEquals(64, readBe32(cpus.get("riscv,cboz-block-size"), 0));
 
         Map<String, byte[]> cpu0 = tree.get("/cpus/cpu@0");
         assertNotNull(cpu0);
         assertEquals("riscv", propStr(cpu0.get("compatible")));
-        assertEquals("rv64imafdcv_zicsr_zifencei_zba_zbb_zbs", propStr(cpu0.get("riscv,isa")));
+        assertEquals("rv64imafdcv_zicsr_zifencei_zba_zbb_zbs_zicboz", propStr(cpu0.get("riscv,isa")));
         assertEquals("riscv,sv39", propStr(cpu0.get("mmu-type")));
         assertEquals("okay", propStr(cpu0.get("status")));
 

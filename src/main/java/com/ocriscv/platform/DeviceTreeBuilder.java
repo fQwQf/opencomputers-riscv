@@ -91,7 +91,7 @@ public final class DeviceTreeBuilder {
         /**
          * When {@code true}, emits TianoCore EDK II platform nodes ({@code /flash@20000000},
          * {@code /fw-cfg@10100000}, {@code /soc/rtc@101000}), accurate
-         * {@code riscv,isa = "rv64imafdcv_zicsr_zifencei_zba_zbb_zbs"}, and omits stale direct-boot
+         * {@code riscv,isa = "rv64imafdcv_zicsr_zifencei_zba_zbb_zbs_zicboz"}, and omits stale direct-boot
          * {@code /chosen/bootargs} and {@code linux,initrd-*}.
          */
         public boolean edk2Mode;
@@ -212,8 +212,8 @@ public final class DeviceTreeBuilder {
         }
     }
 
-    public static final String ISA_LEGACY = "rv64imafdcv_zicsr_zifencei_zba_zbb_zbs";
-    public static final String ISA_EDK2 = "rv64imafdcv_zicsr_zifencei_zba_zbb_zbs";
+    public static final String ISA_LEGACY = "rv64imafdcv_zicsr_zifencei_zba_zbb_zbs_zicboz";
+    public static final String ISA_EDK2 = "rv64imafdcv_zicsr_zifencei_zba_zbb_zbs_zicboz";
 
     private static final int PHANDLE_CPU_INTC = 1;
     private static final int PHANDLE_PLIC = 2;
@@ -703,6 +703,7 @@ public final class DeviceTreeBuilder {
         w.propU32("#address-cells", 1);
         w.propU32("#size-cells", 0);
         w.propU32("timebase-frequency", (int) ClintDevice.TIMEBASE_HZ);
+        w.propU32("riscv,cboz-block-size", 64);
 
         for (int h = 0; h < numHarts; h++) {
             w.beginNode("cpu@" + h);
