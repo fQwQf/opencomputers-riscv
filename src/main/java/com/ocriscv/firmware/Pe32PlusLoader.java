@@ -1,5 +1,7 @@
 package com.ocriscv.firmware;
 
+import com.ocriscv.platform.NativePlatformBridge;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -93,6 +95,9 @@ public final class Pe32PlusLoader {
     public static boolean isRiscV64Pe(byte[] data) {
         if (data == null || data.length < 0x80) {
             return false;
+        }
+        if (NativePlatformBridge.isAvailable() && NativePlatformBridge.pe32PlusInspect(data) != null) {
+            return true;
         }
         if (data[0] != 'M' || data[1] != 'Z') {
             return false;
@@ -198,6 +203,12 @@ public final class Pe32PlusLoader {
      * Loads a PE32+ RISC-V 64-bit image into {@code ram} at {@code loadAddr} and applies base relocations.
      */
     public static LoadedPe load(byte[] peBytes, RamMemory ram, long loadAddr) throws TrapException {
+        if (NativePlatformBridge.isAvailable() && peBytes != null && ram != null && ram.getNativeHandle() != 0L) {
+            long[] nativeRes = NativePlatformBridge.pe32PlusLoad(ram.getNativeHandle(), peBytes, loadAddr);
+            if (nativeRes != null && nativeRes.length >= 4) {
+                return new LoadedPe(nativeRes[1], nativeRes[2], nativeRes[0], (int) nativeRes[3]);
+            }
+        }
         PeHeaderInfo info = inspect(peBytes);
         long ramBase = ram.getBaseAddress();
         long ramEnd = ramBase + ram.getSizeBytes();

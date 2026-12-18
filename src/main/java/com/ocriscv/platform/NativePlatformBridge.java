@@ -170,6 +170,60 @@ public final class NativePlatformBridge {
         try { return nativeGptRepairBytes(diskImage, sourceVirtualSizeBytes); } catch (Throwable t) { return null; }
     }
 
+
+    public static long rtcCreate() {
+        if (!isAvailable()) return 0L;
+        try { return nativeRtcCreate(); } catch (Throwable t) { return 0L; }
+    }
+    public static void rtcDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeRtcDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static void rtcSetNow(long handle, long nowNanos) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeRtcSetNow(handle, nowNanos); } catch (Throwable ignored) {}
+    }
+    public static long rtcRead(long handle, long offset, int width) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeRtcRead(handle, offset, width); } catch (Throwable t) { return 0L; }
+    }
+    public static void rtcWrite(long handle, long offset, int width, long value) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeRtcWrite(handle, offset, width, value); } catch (Throwable ignored) {}
+    }
+    public static void rtcReset(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeRtcReset(handle); } catch (Throwable ignored) {}
+    }
+    public static void rtcTick(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeRtcTick(handle); } catch (Throwable ignored) {}
+    }
+    public static long rtcTimeOffset(long handle) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeRtcTimeOffset(handle); } catch (Throwable t) { return 0L; }
+    }
+    public static boolean rtcAlarmRunning(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeRtcAlarmRunning(handle); } catch (Throwable t) { return false; }
+    }
+    public static boolean rtcIrqEnabled(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeRtcIrqEnabled(handle); } catch (Throwable t) { return false; }
+    }
+    public static boolean rtcIrqPending(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeRtcIrqPending(handle); } catch (Throwable t) { return false; }
+    }
+    public static long[] rtcGetState(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeRtcGetState(handle); } catch (Throwable t) { return null; }
+    }
+    public static void rtcSetState(long handle, long[] state) {
+        if (handle == 0L || state == null || !isAvailable()) return;
+        try { nativeRtcSetState(handle, state); } catch (Throwable ignored) {}
+    }
+
     private static native int nativeVersion();
 
     public static long[] probeDisk(String path) {
@@ -396,4 +450,17 @@ public final class NativePlatformBridge {
     private static native byte[] nativeNetStackPopFrame(long handle, int maxLen);
     private static native long[] nativeNetStackStats(long handle);
     private static native long[] nativeGptRepairBytes(byte[] disk, long sourceVirtualSizeBytes);
+    private static native long nativeRtcCreate();
+    private static native void nativeRtcDestroy(long handle);
+    private static native void nativeRtcSetNow(long handle, long nowNanos);
+    private static native long nativeRtcRead(long handle, long offset, int width);
+    private static native void nativeRtcWrite(long handle, long offset, int width, long value);
+    private static native void nativeRtcReset(long handle);
+    private static native void nativeRtcTick(long handle);
+    private static native long nativeRtcTimeOffset(long handle);
+    private static native boolean nativeRtcAlarmRunning(long handle);
+    private static native boolean nativeRtcIrqEnabled(long handle);
+    private static native boolean nativeRtcIrqPending(long handle);
+    private static native long[] nativeRtcGetState(long handle);
+    private static native void nativeRtcSetState(long handle, long[] state);
 }

@@ -64,6 +64,7 @@ public final class GoldfishRtcDevice implements MmioDevice {
     private final PlicDevice plic;
     private volatile NanoClock clock;
 
+    private final long nativeHandle = NativePlatformBridge.rtcCreate();
     private long timeOffsetNanos;
     private int latchedTimeHigh;
     private long alarmNextNanos;
@@ -98,28 +99,67 @@ public final class GoldfishRtcDevice implements MmioDevice {
         return SIZE;
     }
 
+    private boolean useNative() {
+        return nativeHandle != 0L;
+    }
+
+    private void pushClock() {
+        if (useNative()) {
+            NativePlatformBridge.rtcSetNow(nativeHandle, clock.currentEpochNanos());
+        }
+    }
+
+    private void syncIrqFromNative() {
+        if (useNative() && plic != null) {
+            plic.setIrqLevel(IRQ_NUM,
+                NativePlatformBridge.rtcIrqEnabled(nativeHandle) && NativePlatformBridge.rtcIrqPending(nativeHandle));
+        }
+    }
+
     public synchronized long getCurrentTimeNanos() {
+        if (useNative()) {
+            pushClock();
+            return clock.currentEpochNanos() + NativePlatformBridge.rtcTimeOffset(nativeHandle);
+        }
         return clock.currentEpochNanos() + timeOffsetNanos;
     }
 
     public synchronized long getTimeOffsetNanos() {
+        if (useNative()) {
+            return NativePlatformBridge.rtcTimeOffset(nativeHandle);
+        }
         return timeOffsetNanos;
     }
 
     public synchronized boolean isAlarmRunning() {
+        if (useNative()) {
+            return NativePlatformBridge.rtcAlarmRunning(nativeHandle);
+        }
         return alarmRunning;
     }
 
     public synchronized boolean isIrqEnabled() {
+        if (useNative()) {
+            return NativePlatformBridge.rtcIrqEnabled(nativeHandle);
+        }
         return irqEnabled;
     }
 
     public synchronized boolean isIrqPending() {
+        if (useNative()) {
+            return NativePlatformBridge.rtcIrqPending(nativeHandle);
+        }
         return irqPending;
     }
 
     /** Polls the wall clock and raises PLIC IRQ {@value #IRQ_NUM} if an armed alarm has expired. */
     public synchronized void tick() {
+        if (useNative()) {
+            pushClock();
+            NativePlatformBridge.rtcTick(nativeHandle);
+            syncIrqFromNative();
+            return;
+        }
         if (alarmRunning && getCurrentTimeNanos() >= alarmNextNanos) {
             alarmRunning = false;
             irqPending = true;
@@ -139,6 +179,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized int read8(long offset) {
+        if (useNative()) {
+            pushClock();
+            long v = NativePlatformBridge.rtcRead(nativeHandle, offset, 1);
+            syncIrqFromNative();
+            return (int) (v & 0xFFL);
+        }
         int word = read32(offset & ~3L);
         int shift = (int) ((offset & 3L) * 8L);
         return (word >>> shift) & 0xFF;
@@ -146,6 +192,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized int read16(long offset) {
+        if (useNative()) {
+            pushClock();
+            long v = NativePlatformBridge.rtcRead(nativeHandle, offset, 2);
+            syncIrqFromNative();
+            return (int) (v & 0xFFFFL);
+        }
         int word = read32(offset & ~3L);
         int shift = (int) ((offset & 2L) * 8L);
         return (word >>> shift) & 0xFFFF;
@@ -153,6 +205,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized int read32(long offset) {
+        if (useNative()) {
+            pushClock();
+            long v = NativePlatformBridge.rtcRead(nativeHandle, offset, 4);
+            syncIrqFromNative();
+            return (int) v;
+        }
         tick();
         if (offset == REG_TIME_LOW) {
             long now = getCurrentTimeNanos();
@@ -179,6 +237,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized long read64(long offset) {
+        if (useNative()) {
+            pushClock();
+            long v = NativePlatformBridge.rtcRead(nativeHandle, offset, 8);
+            syncIrqFromNative();
+            return v;
+        }
         long lo = read32(offset) & 0xFFFF_FFFFL;
         long hi = read32(offset + 4L) & 0xFFFF_FFFFL;
         return lo | (hi << 32);
@@ -186,6 +250,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized void write8(long offset, int value) {
+        if (useNative()) {
+            pushClock();
+            NativePlatformBridge.rtcWrite(nativeHandle, offset, 1, value & 0xFFL);
+            syncIrqFromNative();
+            return;
+        }
         long aligned = offset & ~3L;
         int shift = (int) ((offset & 3L) * 8L);
         int mask = ~(0xFF << shift);
@@ -195,6 +265,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized void write16(long offset, int value) {
+        if (useNative()) {
+            pushClock();
+            NativePlatformBridge.rtcWrite(nativeHandle, offset, 2, value & 0xFFFFL);
+            syncIrqFromNative();
+            return;
+        }
         long aligned = offset & ~3L;
         int shift = (int) ((offset & 2L) * 8L);
         int mask = ~(0xFFFF << shift);
@@ -223,6 +299,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized void write32(long offset, int value) {
+        if (useNative()) {
+            pushClock();
+            NativePlatformBridge.rtcWrite(nativeHandle, offset, 4, value & 0xFFFF_FFFFL);
+            syncIrqFromNative();
+            return;
+        }
         if (offset == REG_TIME_LOW) {
             long base = clock.currentEpochNanos();
             long cur = base + timeOffsetNanos;
@@ -267,6 +349,12 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized void write64(long offset, long value) {
+        if (useNative()) {
+            pushClock();
+            NativePlatformBridge.rtcWrite(nativeHandle, offset, 8, value);
+            syncIrqFromNative();
+            return;
+        }
         if (offset == REG_ALARM_LOW) {
             // Write high first, then low so alarm arms once with the complete 64-bit timestamp.
             write32(REG_ALARM_HIGH, (int) (value >>> 32));
@@ -283,6 +371,11 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized void reset() {
+        if (useNative()) {
+            NativePlatformBridge.rtcReset(nativeHandle);
+            syncIrqFromNative();
+            return;
+        }
         timeOffsetNanos = 0L;
         latchedTimeHigh = 0;
         alarmNextNanos = 0L;
@@ -308,6 +401,18 @@ public final class GoldfishRtcDevice implements MmioDevice {
 
     @Override
     public synchronized void save(NBTTagCompound nbt) {
+        if (useNative()) {
+            long[] st = NativePlatformBridge.rtcGetState(nativeHandle);
+            if (st != null && st.length >= 6) {
+                nbt.setLong(NBT_TIME_OFFSET, st[0]);
+                nbt.setInteger(NBT_LATCHED_HIGH, (int) st[1]);
+                nbt.setLong(NBT_ALARM_NEXT, st[2]);
+                nbt.setBoolean(NBT_ALARM_RUNNING, st[3] != 0L);
+                nbt.setBoolean(NBT_IRQ_ENABLED, st[4] != 0L);
+                nbt.setBoolean(NBT_IRQ_PENDING, st[5] != 0L);
+                return;
+            }
+        }
         nbt.setLong(NBT_TIME_OFFSET, timeOffsetNanos);
         nbt.setInteger(NBT_LATCHED_HIGH, latchedTimeHigh);
         nbt.setLong(NBT_ALARM_NEXT, alarmNextNanos);
@@ -324,6 +429,14 @@ public final class GoldfishRtcDevice implements MmioDevice {
         alarmRunning = nbt.getBoolean(NBT_ALARM_RUNNING);
         irqEnabled = nbt.getBoolean(NBT_IRQ_ENABLED);
         irqPending = nbt.getBoolean(NBT_IRQ_PENDING);
+        if (useNative()) {
+            pushClock();
+            long[] st = new long[] { timeOffsetNanos, latchedTimeHigh & 0xFFFF_FFFFL, alarmNextNanos,
+                alarmRunning ? 1L : 0L, irqEnabled ? 1L : 0L, irqPending ? 1L : 0L };
+            NativePlatformBridge.rtcSetState(nativeHandle, st);
+            syncIrqFromNative();
+            return;
+        }
         updateIrqLocked();
     }
 }
