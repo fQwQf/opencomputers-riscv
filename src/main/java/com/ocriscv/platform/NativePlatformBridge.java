@@ -46,6 +46,130 @@ public final class NativePlatformBridge {
         return available;
     }
 
+    public static long sysconCreate() {
+        if (!isAvailable()) return 0L;
+        try { return nativeSysconCreate(); } catch (Throwable t) { return 0L; }
+    }
+    public static void sysconDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeSysconDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static long sysconRead(long handle, long offset, int width) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeSysconRead(handle, offset, width); } catch (Throwable t) { return 0L; }
+    }
+    public static void sysconWrite(long handle, long offset, int width, long value) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeSysconWrite(handle, offset, width, value); } catch (Throwable ignored) {}
+    }
+    public static void sysconReset(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeSysconReset(handle); } catch (Throwable ignored) {}
+    }
+    public static int sysconAction(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativeSysconAction(handle); } catch (Throwable t) { return 0; }
+    }
+    public static void sysconClear(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeSysconClear(handle); } catch (Throwable ignored) {}
+    }
+
+
+    public static byte[] zlibCompressStored(byte[] src) {
+        if (!isAvailable() || src == null) return null;
+        try { return nativeZlibCompress(src); } catch (Throwable t) { return null; }
+    }
+    public static byte[] zlibDecompress(byte[] src, int maxOutBytes) {
+        if (!isAvailable() || src == null || maxOutBytes <= 0) return null;
+        try { return nativeZlibDecompress(src, maxOutBytes); } catch (Throwable t) { return null; }
+    }
+
+    public static long terminalCreate(int width, int height) {
+        if (!isAvailable()) return 0L;
+        try { return nativeTerminalCreate(width, height); } catch (Throwable t) { return 0L; }
+    }
+    public static void terminalDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeTerminalDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static void terminalReset(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeTerminalReset(handle); } catch (Throwable ignored) {}
+    }
+    public static void terminalFeed(long handle, byte[] data, int off, int len) {
+        if (handle == 0L || data == null || !isAvailable()) return;
+        try { nativeTerminalFeed(handle, data, off, len); } catch (Throwable ignored) {}
+    }
+    public static boolean terminalCell(long handle, int x, int y, long[] out) {
+        if (handle == 0L || out == null || out.length < 4 || !isAvailable()) return false;
+        try { return nativeTerminalCell(handle, x, y, out); } catch (Throwable t) { return false; }
+    }
+    public static long[] terminalState(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeTerminalState(handle); } catch (Throwable t) { return null; }
+    }
+    public static String terminalTitle(long handle) {
+        if (handle == 0L || !isAvailable()) return "";
+        try { String s = nativeTerminalTitle(handle); return s != null ? s : ""; } catch (Throwable t) { return ""; }
+    }
+    public static byte[] terminalEncodeKey(long handle, int codepoint, int special, int mods) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeTerminalEncodeKey(handle, codepoint, special, mods); } catch (Throwable t) { return null; }
+    }
+    public static byte[] terminalEncodeMouse(long handle, int button, int x, int y, boolean press, boolean release, int mods) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeTerminalEncodeMouse(handle, button, x, y, press, release, mods); } catch (Throwable t) { return null; }
+    }
+
+    public static byte[] screenStreamEncode(int[] curPixels, int[] refPixels, int width, int height,
+        boolean keyframe, boolean allowLossy, long[] infoOut) {
+        if (!isAvailable() || curPixels == null) return null;
+        try { return nativeScreenStreamEncode(curPixels, refPixels, width, height, keyframe, allowLossy, infoOut); } catch (Throwable t) { return null; }
+    }
+    public static boolean screenStreamValidate(byte[] payload, int width, int height) {
+        if (!isAvailable() || payload == null) return false;
+        try { return nativeScreenStreamValidate(payload, width, height); } catch (Throwable t) { return false; }
+    }
+    public static long[] screenStreamDecode(byte[] payload, int width, int height, int[] outPixels) {
+        if (!isAvailable() || payload == null || outPixels == null) return null;
+        try { return nativeScreenStreamDecode(payload, width, height, outPixels); } catch (Throwable t) { return null; }
+    }
+
+    public static long netStackCreate(boolean attachHostNetwork) {
+        if (!isAvailable()) return 0L;
+        try { return nativeNetStackCreate(attachHostNetwork); } catch (Throwable t) { return 0L; }
+    }
+    public static void netStackDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeNetStackDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static void netStackConfig(long handle, int guestIp, int gatewayIp, int mask, int dnsIp) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeNetStackConfig(handle, guestIp, gatewayIp, mask, dnsIp); } catch (Throwable ignored) {}
+    }
+    public static int netStackFeedFrame(long handle, byte[] frame, int len) {
+        if (handle == 0L || frame == null || !isAvailable()) return 0;
+        try { return nativeNetStackFeedFrame(handle, frame, len); } catch (Throwable t) { return 0; }
+    }
+    public static void netStackPoll(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeNetStackPoll(handle); } catch (Throwable ignored) {}
+    }
+    public static byte[] netStackPopFrame(long handle, int maxLen) {
+        if (handle == 0L || maxLen <= 0 || !isAvailable()) return null;
+        try { return nativeNetStackPopFrame(handle, maxLen); } catch (Throwable t) { return null; }
+    }
+    public static long[] netStackStats(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeNetStackStats(handle); } catch (Throwable t) { return null; }
+    }
+
+    public static long[] gptRepairAfterDownload(byte[] diskImage, long sourceVirtualSizeBytes) {
+        if (!isAvailable() || diskImage == null) return null;
+        try { return nativeGptRepairBytes(diskImage, sourceVirtualSizeBytes); } catch (Throwable t) { return null; }
+    }
+
     private static native int nativeVersion();
 
     public static long[] probeDisk(String path) {
@@ -243,4 +367,33 @@ public final class NativePlatformBridge {
     private static native byte[] nativeFatReadFile(long diskHandle, String path, long maxBytes);
     private static native String[] nativeFirmwareScan(long diskHandle);
     private static native long[] nativeUefiLoadFromDisk(long machineHandle, long diskHandle, long loadAddr, String path);
+    private static native long nativeSysconCreate();
+    private static native void nativeSysconDestroy(long handle);
+    private static native long nativeSysconRead(long handle, long offset, int width);
+    private static native void nativeSysconWrite(long handle, long offset, int width, long value);
+    private static native void nativeSysconReset(long handle);
+    private static native int nativeSysconAction(long handle);
+    private static native int nativeSysconClear(long handle);
+    private static native byte[] nativeZlibCompress(byte[] src);
+    private static native byte[] nativeZlibDecompress(byte[] src, int maxOutBytes);
+    private static native long nativeTerminalCreate(int width, int height);
+    private static native void nativeTerminalDestroy(long handle);
+    private static native void nativeTerminalReset(long handle);
+    private static native void nativeTerminalFeed(long handle, byte[] data, int off, int len);
+    private static native boolean nativeTerminalCell(long handle, int x, int y, long[] out);
+    private static native long[] nativeTerminalState(long handle);
+    private static native String nativeTerminalTitle(long handle);
+    private static native byte[] nativeTerminalEncodeKey(long handle, int codepoint, int special, int mods);
+    private static native byte[] nativeTerminalEncodeMouse(long handle, int button, int x, int y, boolean press, boolean release, int mods);
+    private static native byte[] nativeScreenStreamEncode(int[] cur, int[] ref, int width, int height, boolean keyframe, boolean allowLossy, long[] infoOut);
+    private static native boolean nativeScreenStreamValidate(byte[] payload, int width, int height);
+    private static native long[] nativeScreenStreamDecode(byte[] payload, int width, int height, int[] outPixels);
+    private static native long nativeNetStackCreate(boolean attachHostNetwork);
+    private static native void nativeNetStackDestroy(long handle);
+    private static native void nativeNetStackConfig(long handle, int guestIp, int gatewayIp, int mask, int dnsIp);
+    private static native int nativeNetStackFeedFrame(long handle, byte[] frame, int len);
+    private static native void nativeNetStackPoll(long handle);
+    private static native byte[] nativeNetStackPopFrame(long handle, int maxLen);
+    private static native long[] nativeNetStackStats(long handle);
+    private static native long[] nativeGptRepairBytes(byte[] disk, long sourceVirtualSizeBytes);
 }

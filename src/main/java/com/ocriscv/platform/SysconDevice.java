@@ -25,6 +25,11 @@ public final class SysconDevice implements MmioDevice {
     private static final String NBT_ACTION = "sysconAction";
 
     private volatile int requestedAction = ACTION_NONE;
+    private final long nativeHandle = NativePlatformBridge.sysconCreate();
+
+    private boolean useNative() {
+        return nativeHandle != 0L;
+    }
 
     @Override
     public long getBaseAddress() {
@@ -37,10 +42,16 @@ public final class SysconDevice implements MmioDevice {
     }
 
     public int getRequestedAction() {
+        if (useNative()) {
+            return NativePlatformBridge.sysconAction(nativeHandle);
+        }
         return requestedAction;
     }
 
     public synchronized void clearRequestedAction() {
+        if (useNative()) {
+            NativePlatformBridge.sysconClear(nativeHandle);
+        }
         requestedAction = ACTION_NONE;
     }
 
@@ -55,31 +66,39 @@ public final class SysconDevice implements MmioDevice {
 
     @Override
     public int read8(long offset) {
-        return 0;
+        return useNative() ? (int) (NativePlatformBridge.sysconRead(nativeHandle, offset, 1) & 0xFFL) : 0;
     }
 
     @Override
     public int read16(long offset) {
-        return 0;
+        return useNative() ? (int) (NativePlatformBridge.sysconRead(nativeHandle, offset, 2) & 0xFFFFL) : 0;
     }
 
     @Override
     public int read32(long offset) {
-        return 0;
+        return useNative() ? (int) NativePlatformBridge.sysconRead(nativeHandle, offset, 4) : 0;
     }
 
     @Override
     public long read64(long offset) {
-        return 0L;
+        return useNative() ? NativePlatformBridge.sysconRead(nativeHandle, offset, 8) : 0L;
     }
 
     @Override
     public void write8(long offset, int value) {
+        if (useNative()) {
+            NativePlatformBridge.sysconWrite(nativeHandle, offset, 1, value & 0xFFL);
+            return;
+        }
         // Syscon commands are 16/32-bit writes.
     }
 
     @Override
     public void write16(long offset, int value) {
+        if (useNative()) {
+            NativePlatformBridge.sysconWrite(nativeHandle, offset, 2, value & 0xFFFFL);
+            return;
+        }
         if (offset == 0L) {
             handleCommand(value);
         }
@@ -87,6 +106,10 @@ public final class SysconDevice implements MmioDevice {
 
     @Override
     public void write32(long offset, int value) {
+        if (useNative()) {
+            NativePlatformBridge.sysconWrite(nativeHandle, offset, 4, value & 0xFFFFFFFFL);
+            return;
+        }
         if (offset == 0L) {
             handleCommand(value);
         }
@@ -94,6 +117,10 @@ public final class SysconDevice implements MmioDevice {
 
     @Override
     public void write64(long offset, long value) {
+        if (useNative()) {
+            NativePlatformBridge.sysconWrite(nativeHandle, offset, 8, value);
+            return;
+        }
         if (offset == 0L) {
             handleCommand((int) value);
         }
@@ -101,16 +128,28 @@ public final class SysconDevice implements MmioDevice {
 
     @Override
     public synchronized void reset() {
+        if (useNative()) {
+            NativePlatformBridge.sysconReset(nativeHandle);
+        }
         requestedAction = ACTION_NONE;
     }
 
     @Override
     public synchronized void save(NBTTagCompound nbt) {
-        nbt.setInteger(NBT_ACTION, requestedAction);
+        nbt.setInteger(NBT_ACTION, getRequestedAction());
     }
 
     @Override
     public synchronized void load(NBTTagCompound nbt) {
-        requestedAction = nbt.getInteger(NBT_ACTION);
+        int action = nbt.getInteger(NBT_ACTION);
+        requestedAction = action;
+        if (useNative()) {
+            NativePlatformBridge.sysconReset(nativeHandle);
+            if (action == ACTION_SHUTDOWN) {
+                NativePlatformBridge.sysconWrite(nativeHandle, 0L, 2, FINISHER_PASS);
+            } else if (action == ACTION_REBOOT) {
+                NativePlatformBridge.sysconWrite(nativeHandle, 0L, 2, FINISHER_RESET);
+            }
+        }
     }
 }

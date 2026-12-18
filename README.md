@@ -226,4 +226,5 @@ make -C native test-jit
 
 - **OpenComputers RISC-V** is licensed under the **MIT License** — see [LICENSE](LICENSE).
 - **TianoCore EDK II (`RISCV_VIRT`) Firmware**: The bundled `RISCV_VIRT_CODE.fd.gz` and `RISCV_VIRT_VARS.fd.gz` images in `src/main/resources/assets/ocriscv/roms/edk2/` are distributed under the **BSD-2-Clause-Patent** license (see [`src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt`](src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt)).
+- **Pure-C Platform Core & Standalone CLI**: `native/src/ocriscv_*.c` implements the platform devices and host services (disk image formats, UEFI/FAT/PE helpers, NVRAM snapshots, user-mode network stack, terminal, optical archive, audio, USB/xHCI, PCIe) as a Minecraft-independent C API; `native/build/ocriscv-cli` is a standalone client for the same interfaces, and Java routes shared codecs/disk-image/Syscon paths through the native bridge when available.
 - **Native Codecs**: The bundled RFC 6716 Opus (`native/src/ocriscv_opus.c`) and H.264 Constrained Baseline (`native/src/ocriscv_h264.c`) encoders/decoders are clean-room pure-C11 implementations with zero external library dependencies.
