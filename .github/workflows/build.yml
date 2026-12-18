@@ -122,14 +122,25 @@ jobs:
           echo "Using JAVA_HOME_WIN=$JAVA_HOME_WIN"
 
           mkdir -p "$(dirname "$DLL")"
+          WIN_SRCS=(
+            native/src/ocriscv_native.c
+            native/src/ocriscv_jit.c
+            native/src/bus/*.c
+            native/src/boards/*.c
+            native/src/devices/virtio/*.c
+            native/src/devices/pci/*.c
+            native/src/devices/soc/*.c
+            native/src/devices/oc/*.c
+            native/src/backends/*.c
+          )
           "$WIN_GCC" -O3 -fomit-frame-pointer -fno-math-errno -march=x86-64 -std=c11 -Wall -Wextra \
             -shared -static -static-libgcc -Wl,--kill-at \
+            -Inative/include -Inative/src -Inative/src/core -Inative/src/bus -Inative/src/boards \
+            -Inative/src/devices/virtio -Inative/src/devices/pci -Inative/src/devices/soc \
+            -Inative/src/devices/oc -Inative/src/backends \
             -I"$JAVA_HOME_WIN/include" \
             -I"$JAVA_HOME_WIN/include/win32" \
-            native/src/ocriscv_native.c \
-            native/src/ocriscv_jit.c \
-            native/src/ocriscv_h264.c \
-            native/src/ocriscv_opus.c \
+            "${WIN_SRCS[@]}" \
             -lm -o "$DLL"
 
           echo "WIN_GCC=$WIN_GCC" >> "$GITHUB_ENV"
