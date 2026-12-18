@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.util.Locale;
 
+import com.ocriscv.platform.NativePlatformBridge;
+
 /**
  * Factory detecting, probing (fast header-only), and opening all 8 supported virtual hard disk
  * image formats ({@code .svhd}, {@code .raw}/{@code .img}, {@code .img.gz}/{@code .raw.gz},
@@ -29,6 +31,10 @@ public final class VirtualDiskImageFactory {
         }
 
         DiskImageFormat detected = detectFormat(file, fileLen);
+        long[] nativeProbe = probeNativeIfMatching(file, detected);
+        if (nativeProbe != null) {
+            return DiskImageProbeResult.ok(detected, nativeProbe[1], nativeProbe[2] != 0L);
+        }
         switch (detected) {
             case SVHD:
                 return SvhdDiskImageReader.probe(file);
@@ -64,6 +70,17 @@ public final class VirtualDiskImageFactory {
             throw new IOException("Disk image file is empty: " + file.getName());
         }
         DiskImageFormat detected = detectFormat(file, fileLen);
+        long[] nativeProbe = probeNativeIfMatching(file, detected);
+        if (nativeProbe != null) {
+            long handle = NativePlatformBridge.openDiskBackend(file.getAbsolutePath(), true);
+            if (handle != 0L) {
+                long nativeSize = NativePlatformBridge.diskSize(handle);
+                if (nativeSize <= 0L || nativeSize == nativeProbe[1]) {
+                    return new NativeDiskImageReader(file, detected, handle, nativeProbe[1]);
+                }
+                NativePlatformBridge.closeDiskBackend(handle);
+            }
+        }
         switch (detected) {
             case SVHD:
                 return SvhdDiskImageReader.open(file);
@@ -89,6 +106,43 @@ public final class VirtualDiskImageFactory {
     /** Returns {@code true} if {@code filename} has an extension recognized as a virtual disk image. */
     public static boolean hasSupportedExtension(String filename) {
         return detectByExtension(filename) != DiskImageFormat.UNKNOWN;
+    }
+
+    private static DiskImageFormat fromNativeOrdinal(long ordinal) {
+        switch ((int) ordinal) {
+            case NativePlatformBridge.DISK_FORMAT_RAW:
+                return DiskImageFormat.RAW;
+            case NativePlatformBridge.DISK_FORMAT_GZIP:
+                return DiskImageFormat.GZIP;
+            case NativePlatformBridge.DISK_FORMAT_SVHD:
+                return DiskImageFormat.SVHD;
+            case NativePlatformBridge.DISK_FORMAT_QCOW2:
+                return DiskImageFormat.QCOW2;
+            case NativePlatformBridge.DISK_FORMAT_VHD:
+                return DiskImageFormat.VHD;
+            case NativePlatformBridge.DISK_FORMAT_VHDX:
+                return DiskImageFormat.VHDX;
+            case NativePlatformBridge.DISK_FORMAT_VMDK:
+                return DiskImageFormat.VMDK;
+            case NativePlatformBridge.DISK_FORMAT_VDI:
+                return DiskImageFormat.VDI;
+            default:
+                return DiskImageFormat.UNKNOWN;
+        }
+    }
+
+    private static long[] probeNativeIfMatching(File file, DiskImageFormat detected) {
+        if (detected == null || detected == DiskImageFormat.UNKNOWN) {
+            return null;
+        }
+        long[] p = NativePlatformBridge.probeDisk(file.getAbsolutePath());
+        if (p == null) {
+            return null;
+        }
+        if (fromNativeOrdinal(p[0]) != detected) {
+            return null;
+        }
+        return p;
     }
 
     private static DiskImageFormat detectFormat(File file, long fileLen) {

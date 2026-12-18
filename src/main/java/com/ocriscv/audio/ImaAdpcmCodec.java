@@ -2,6 +2,8 @@ package com.ocriscv.audio;
 
 import java.util.Arrays;
 
+import com.ocriscv.platform.NativePlatformBridge;
+
 /**
  * Pure-Java 4-bit IMA-ADPCM fallback audio codec for 48 kHz mono and stereo PCM streams.
  *
@@ -75,6 +77,11 @@ public final class ImaAdpcmCodec {
         long pcmNeeded = (long) pcmOffset + (long) frameSamplesPerCh * (long) channels;
         if (pcmNeeded > (long) pcmIn.length || outOffset + totalBytes > outBuf.length) {
             return -1;
+        }
+
+        int nativeN = NativePlatformBridge.adpcmEncodeInto(pcmIn, pcmOffset, frameSamplesPerCh, channels, outBuf, outOffset);
+        if (nativeN == totalBytes) {
+            return nativeN;
         }
 
         int deltaSamples = frameSamplesPerCh - 1;
@@ -172,6 +179,11 @@ public final class ImaAdpcmCodec {
         long pcmNeeded = (long) pcmOffset + (long) frameSamplesPerCh * (long) channels;
         if (pcmNeeded > (long) pcmOut.length) {
             return -1;
+        }
+
+        int nativeN = NativePlatformBridge.adpcmDecode(inBuf, inOffset, inLen, frameSamplesPerCh, channels, pcmOut, pcmOffset);
+        if (nativeN == frameSamplesPerCh) {
+            return nativeN;
         }
 
         int deltaSamples = frameSamplesPerCh - 1;
