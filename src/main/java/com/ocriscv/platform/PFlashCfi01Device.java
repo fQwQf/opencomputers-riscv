@@ -245,6 +245,7 @@ public final class PFlashCfi01Device implements MmioDevice {
     private final int pageCount;
     private final boolean readOnly;
     private final byte[] cfiTable;
+    private final long nativeHandle;
 
     private byte[][] pages;
     private byte[] defaultFill;
@@ -285,6 +286,21 @@ public final class PFlashCfi01Device implements MmioDevice {
         this.pages = readOnlyImage.sharedPagesRef();
         this.defaultFill = readOnlyImage.sharedDefaultFillRef();
         this.cfiTable = buildCfiTable(this.sizeBytes);
+        long h = 0L;
+        if (NativePlatformBridge.isAvailable()) {
+            h = NativePlatformBridge.pflashCreate(this.baseAddr, this.sizeBytes, true, 0);
+            if (h != 0L && !NativePlatformBridge.pflashImportSparse(
+                h,
+                readOnlyImage.sharedPagesRef(),
+                readOnlyImage.sharedDefaultFillRef(),
+                true,
+                true,
+                null)) {
+                NativePlatformBridge.pflashDestroy(h);
+                h = 0L;
+            }
+        }
+        this.nativeHandle = h;
     }
 
     /**
@@ -307,6 +323,21 @@ public final class PFlashCfi01Device implements MmioDevice {
             this.defaultFill = template.cloneDefaultFill();
         }
         this.cfiTable = buildCfiTable(this.sizeBytes);
+        long h = 0L;
+        if (NativePlatformBridge.isAvailable()) {
+            h = NativePlatformBridge.pflashCreate(this.baseAddr, this.sizeBytes, readOnly, 0);
+            if (h != 0L && !NativePlatformBridge.pflashImportSparse(
+                h,
+                template.sharedPagesRef(),
+                template.sharedDefaultFillRef(),
+                true,
+                true,
+                null)) {
+                NativePlatformBridge.pflashDestroy(h);
+                h = 0L;
+            }
+        }
+        this.nativeHandle = h;
     }
 
     /**
@@ -323,6 +354,9 @@ public final class PFlashCfi01Device implements MmioDevice {
         this.defaultFill = new byte[this.pageCount];
         Arrays.fill(this.defaultFill, initialFill);
         this.cfiTable = buildCfiTable(this.sizeBytes);
+        this.nativeHandle = NativePlatformBridge.isAvailable()
+            ? NativePlatformBridge.pflashCreate(this.baseAddr, this.sizeBytes, readOnly, initialFill & 0xFF)
+            : 0L;
     }
 
     private static void validateGeometry(int sizeBytes) {
@@ -453,30 +487,52 @@ public final class PFlashCfi01Device implements MmioDevice {
     }
 
     public synchronized boolean isArrayMode() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashIsArrayMode(nativeHandle);
+        }
         return mode == MODE_READ_ARRAY && wcycle == 0;
     }
 
     public synchronized int getCfiMode() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashCfiMode(nativeHandle);
+        }
         return mode;
     }
 
     public synchronized int getStatusRegister() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashStatusRegister(nativeHandle);
+        }
         return status & 0xFF;
     }
 
     public boolean isDirty() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashIsDirty(nativeHandle);
+        }
         return dirty;
     }
 
     public long getLastDirtyNanos() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashLastDirtyNanos(nativeHandle);
+        }
         return lastDirtyNanos;
     }
 
     public synchronized long getDirtyGeneration() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashDirtyGeneration(nativeHandle);
+        }
         return this.dirtyGeneration;
     }
 
     public synchronized void clearDirty() {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.pflashClearDirty(nativeHandle);
+            return;
+        }
         this.dirty = false;
     }
 
@@ -485,6 +541,9 @@ public final class PFlashCfi01Device implements MmioDevice {
      * captured under {@code synchronized (this)}, returning {@code true} if the flag was cleared.
      */
     public synchronized boolean clearDirtyIfGenerationMatches(long expectedGen) {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashClearDirtyIfGenerationMatches(nativeHandle, expectedGen);
+        }
         if (this.dirtyGeneration == expectedGen) {
             this.dirty = false;
             return true;
@@ -493,6 +552,10 @@ public final class PFlashCfi01Device implements MmioDevice {
     }
 
     public synchronized void markDirty() {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.pflashMarkDirty(nativeHandle);
+            return;
+        }
         this.dirty = true;
         this.lastDirtyNanos = System.nanoTime();
         this.dirtyGeneration++;
@@ -506,7 +569,31 @@ public final class PFlashCfi01Device implements MmioDevice {
         return this.mirrorListener;
     }
 
+    private volatile boolean nativeReleased;
+
+    /** Releases the native PFlash core state (idempotent; Java fallback needs no release). */
+    public synchronized void close() {
+        if (!nativeReleased) {
+            nativeReleased = true;
+            if (nativeHandle != 0L) {
+                NativePlatformBridge.pflashDestroy(nativeHandle);
+            }
+        }
+    }
+
+    @Override
+    protected void finalize() throws Throwable {
+        try {
+            close();
+        } finally {
+            super.finalize();
+        }
+    }
+
     public synchronized int getAllocatedPageCount() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashAllocatedPageCount(nativeHandle);
+        }
         int count = 0;
         for (int p = 0; p < pageCount; p++) {
             if (pages[p] != null) {
@@ -524,6 +611,13 @@ public final class PFlashCfi01Device implements MmioDevice {
         if (offset < 0 || offset >= sizeBytes) {
             return (byte) 0xFF;
         }
+        if (nativeHandle != 0L) {
+            byte[] one = new byte[1];
+            if (NativePlatformBridge.pflashReadRaw(nativeHandle, offset, one, 0, 1)) {
+                return one[0];
+            }
+            return (byte) 0xFF;
+        }
         int p = offset >>> PAGE_SHIFT;
         byte[] pg = pages[p];
         return pg != null ? pg[offset & (PAGE_SIZE - 1)] : defaultFill[p];
@@ -533,6 +627,12 @@ public final class PFlashCfi01Device implements MmioDevice {
     public synchronized void readRawBytes(int offset, byte[] dst, int dstOff, int len) {
         if (offset < 0 || len < 0 || offset > sizeBytes - len) {
             throw new IllegalArgumentException("Out-of-bounds raw read: off=" + offset + " len=" + len);
+        }
+        if (nativeHandle != 0L) {
+            if (len > 0 && !NativePlatformBridge.pflashReadRaw(nativeHandle, offset, dst, dstOff, len)) {
+                throw new IllegalStateException("Native PFlash raw read failed");
+            }
+            return;
         }
         int remaining = len;
         int curOff = offset;
@@ -555,6 +655,9 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     /** Returns {@code true} if 4 KiB page {@code pageIndex} is uniformly filled with one byte. */
     public synchronized boolean isPageUniform(int pageIndex) {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashIsPageUniform(nativeHandle, pageIndex);
+        }
         return pages[pageIndex] == null;
     }
 
@@ -563,6 +666,9 @@ public final class PFlashCfi01Device implements MmioDevice {
      * returns {@code 0} if all {@code 0x00}, {@code 1} if all {@code 0xFF}, or {@code 2} if mixed.
      */
     public synchronized int classifyPageTriState(int pageIndex) {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashClassifyPage(nativeHandle, pageIndex);
+        }
         byte[] pg = pages[pageIndex];
         if (pg == null) {
             byte fill = defaultFill[pageIndex];
@@ -586,6 +692,12 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     /** Copies the 4 KiB contents of {@code pageIndex} into {@code dst[dstOff .. dstOff + 4096)}. */
     public synchronized void copyPage(int pageIndex, byte[] dst, int dstOff) {
+        if (nativeHandle != 0L) {
+            if (!NativePlatformBridge.pflashReadRaw(nativeHandle, ((long) pageIndex) << PAGE_SHIFT, dst, dstOff, PAGE_SIZE)) {
+                Arrays.fill(dst, dstOff, dstOff + PAGE_SIZE, (byte) 0xFF);
+            }
+            return;
+        }
         byte[] pg = pages[pageIndex];
         if (pg != null) {
             System.arraycopy(pg, 0, dst, dstOff, PAGE_SIZE);
@@ -596,6 +708,9 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     /** Computes standard CRC32 over the full raw flash array without allocating a 32 MiB buffer. */
     public synchronized long computeCrc32() {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashCrc32(nativeHandle) & 0xFFFF_FFFFL;
+        }
         CRC32 crc = new CRC32();
         for (int p = 0; p < pageCount; p++) {
             byte[] pg = pages[p];
@@ -620,6 +735,24 @@ public final class PFlashCfi01Device implements MmioDevice {
             || newPages.length != pageCount
             || newDefaultFill.length != pageCount) {
             throw new IllegalArgumentException("Sparse page arrays do not match flash pageCount " + pageCount);
+        }
+        if (nativeHandle != 0L) {
+            for (int p = 0; p < pageCount; p++) {
+                byte[] src = newPages[p];
+                if (src != null && src.length != PAGE_SIZE) {
+                    throw new IllegalArgumentException("Invalid page length at page " + p);
+                }
+            }
+            if (!NativePlatformBridge.pflashImportSparse(
+                nativeHandle,
+                newPages,
+                newDefaultFill,
+                clearDirtyFlag,
+                false,
+                mirrorListener)) {
+                throw new IllegalStateException("Native PFlash sparse load failed");
+            }
+            return;
         }
         byte[][] copiedPages = new byte[pageCount][];
         byte[] copiedFills = new byte[pageCount];
@@ -659,6 +792,18 @@ public final class PFlashCfi01Device implements MmioDevice {
         }
         if (template == null || template.getSizeBytes() != this.sizeBytes) {
             throw new IllegalArgumentException("Template size mismatch");
+        }
+        if (nativeHandle != 0L) {
+            if (!NativePlatformBridge.pflashImportSparse(
+                nativeHandle,
+                template.sharedPagesRef(),
+                template.sharedDefaultFillRef(),
+                clearDirtyFlag,
+                false,
+                mirrorListener)) {
+                throw new IllegalStateException("Native PFlash template load failed");
+            }
+            return;
         }
         this.pages = template.clonePages();
         this.defaultFill = template.cloneDefaultFill();
@@ -711,6 +856,42 @@ public final class PFlashCfi01Device implements MmioDevice {
         if (consumer == null) {
             throw new IllegalArgumentException("consumer must not be null");
         }
+        if (nativeHandle != 0L) {
+            byte[] fil = new byte[pageCount];
+            byte[] alloc = new byte[pageCount];
+            if (!NativePlatformBridge.pflashPageMeta(nativeHandle, fil, alloc)) {
+                throw new IllegalStateException("Native PFlash metadata read failed");
+            }
+            int numChunks = sizeBytes / CHUNK_64K_SIZE;
+            byte[] buf = new byte[CHUNK_64K_SIZE];
+            int exported = 0;
+            int wantFill = defaultFillByte & 0xFF;
+            for (int c = 0; c < numChunks; c++) {
+                int firstPage = c * PAGES_PER_64K;
+                boolean matchesDefault = true;
+                for (int k = 0; k < PAGES_PER_64K; k++) {
+                    int p = firstPage + k;
+                    if (alloc[p] != 0 || (fil[p] & 0xFF) != wantFill) {
+                        matchesDefault = false;
+                        break;
+                    }
+                }
+                if (matchesDefault) {
+                    continue;
+                }
+                if (!NativePlatformBridge.pflashReadRaw(
+                    nativeHandle,
+                    (long) c * CHUNK_64K_SIZE,
+                    buf,
+                    0,
+                    CHUNK_64K_SIZE)) {
+                    throw new IllegalStateException("Native PFlash chunk read failed");
+                }
+                consumer.accept(c * CHUNK_64K_SIZE, buf);
+                exported++;
+            }
+            return exported;
+        }
         int numChunks = sizeBytes / CHUNK_64K_SIZE;
         byte[] buf = new byte[CHUNK_64K_SIZE];
         int exported = 0;
@@ -743,6 +924,43 @@ public final class PFlashCfi01Device implements MmioDevice {
     public synchronized void visit64kChunks(Page64kVisitor visitor) {
         if (visitor == null) {
             throw new IllegalArgumentException("visitor must not be null");
+        }
+        if (nativeHandle != 0L) {
+            byte[] fil = new byte[pageCount];
+            byte[] alloc = new byte[pageCount];
+            if (!NativePlatformBridge.pflashPageMeta(nativeHandle, fil, alloc)) {
+                throw new IllegalStateException("Native PFlash metadata read failed");
+            }
+            int numChunks = sizeBytes / CHUNK_64K_SIZE;
+            byte[] buf = new byte[CHUNK_64K_SIZE];
+            for (int c = 0; c < numChunks; c++) {
+                int firstPage = c * PAGES_PER_64K;
+                boolean uniform = alloc[firstPage] == 0;
+                byte fill = fil[firstPage];
+                if (uniform) {
+                    for (int k = 1; k < PAGES_PER_64K; k++) {
+                        int p = firstPage + k;
+                        if (alloc[p] != 0 || fil[p] != fill) {
+                            uniform = false;
+                            break;
+                        }
+                    }
+                }
+                if (uniform) {
+                    visitor.visitChunk64k(c, c * CHUNK_64K_SIZE, true, fill, null);
+                } else {
+                    if (!NativePlatformBridge.pflashReadRaw(
+                        nativeHandle,
+                        (long) c * CHUNK_64K_SIZE,
+                        buf,
+                        0,
+                        CHUNK_64K_SIZE)) {
+                        throw new IllegalStateException("Native PFlash chunk read failed");
+                    }
+                    visitor.visitChunk64k(c, c * CHUNK_64K_SIZE, false, (byte) 0, buf);
+                }
+            }
+            return;
         }
         int numChunks = sizeBytes / CHUNK_64K_SIZE;
         byte[] buf = new byte[CHUNK_64K_SIZE];
@@ -812,6 +1030,9 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     @Override
     public synchronized int read8(long offset) {
+        if (nativeHandle != 0L) {
+            return (int) (NativePlatformBridge.pflashRead(nativeHandle, offset, 1) & 0xFFL);
+        }
         if (offset < 0L || offset >= (long) sizeBytes) {
             return 0xFF;
         }
@@ -825,6 +1046,9 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     @Override
     public synchronized int read16(long offset) {
+        if (nativeHandle != 0L) {
+            return (int) (NativePlatformBridge.pflashRead(nativeHandle, offset, 2) & 0xFFFFL);
+        }
         if (offset < 0L || offset + 2L > (long) sizeBytes) {
             return 0xFFFF;
         }
@@ -837,6 +1061,9 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     @Override
     public synchronized int read32(long offset) {
+        if (nativeHandle != 0L) {
+            return (int) NativePlatformBridge.pflashRead(nativeHandle, offset, 4);
+        }
         if (offset < 0L || offset + 4L > (long) sizeBytes) {
             return -1;
         }
@@ -854,6 +1081,9 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     @Override
     public synchronized long read64(long offset) {
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.pflashRead(nativeHandle, offset, 8);
+        }
         if (offset < 0L || offset + 8L > (long) sizeBytes) {
             return -1L;
         }
@@ -868,21 +1098,37 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     @Override
     public synchronized void write8(long offset, int value) {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.pflashWrite(nativeHandle, offset, 1, value & 0xFFL, mirrorListener);
+            return;
+        }
         handleWriteLocked(offset, 1, value & 0xFFL);
     }
 
     @Override
     public synchronized void write16(long offset, int value) {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.pflashWrite(nativeHandle, offset, 2, value & 0xFFFFL, mirrorListener);
+            return;
+        }
         handleWriteLocked(offset, 2, value & 0xFFFFL);
     }
 
     @Override
     public synchronized void write32(long offset, int value) {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.pflashWrite(nativeHandle, offset, 4, value & 0xFFFF_FFFFL, mirrorListener);
+            return;
+        }
         handleWriteLocked(offset, 4, value & 0xFFFF_FFFFL);
     }
 
     @Override
     public synchronized void write64(long offset, long value) {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.pflashWrite(nativeHandle, offset, 8, value, mirrorListener);
+            return;
+        }
         // In buffered-write data phase, a 64-bit store supplies two consecutive 32-bit bus words.
         if (wcycle == 2 && activeCmd == CMD_WRITE_BUFFER && writeBufRemaining >= 2) {
             handleWriteLocked(offset, 4, value & 0xFFFF_FFFFL);
@@ -1187,6 +1433,17 @@ public final class PFlashCfi01Device implements MmioDevice {
     @Override
     public synchronized void reset() {
         boolean prevArrayMode = isArrayMode();
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.pflashReset(nativeHandle);
+            boolean newArrayMode = isArrayMode();
+            if (prevArrayMode != newArrayMode) {
+                PFlashMirrorListener listener = this.mirrorListener;
+                if (listener != null) {
+                    listener.onArrayModeChanged(newArrayMode);
+                }
+            }
+            return;
+        }
         mode = MODE_READ_ARRAY;
         wcycle = 0;
         activeCmd = 0;
@@ -1220,6 +1477,38 @@ public final class PFlashCfi01Device implements MmioDevice {
 
     @Override
     public synchronized void save(NBTTagCompound nbt) {
+        if (nativeHandle != 0L) {
+            long[] st = NativePlatformBridge.pflashGetState(nativeHandle);
+            if (st != null && st.length >= 8 + WRITE_BUFFER_MAX_WORDS * 3) {
+                nbt.setInteger(NBT_MODE, (int) st[0]);
+                nbt.setInteger(NBT_WCYCLE, (int) st[1]);
+                nbt.setInteger(NBT_ACTIVE_CMD, (int) st[2]);
+                nbt.setInteger(NBT_STATUS, (int) st[3]);
+                nbt.setInteger(NBT_WBUF_REM, (int) st[4]);
+                int cnt = Math.min((int) st[5], WRITE_BUFFER_MAX_WORDS);
+                nbt.setInteger(NBT_WBUF_CNT, cnt);
+                nbt.setBoolean(NBT_DIRTY, st[6] != 0L);
+                if (cnt > 0) {
+                    int[] offs = new int[cnt];
+                    int[] valsLo = new int[cnt];
+                    int[] valsHi = new int[cnt];
+                    byte[] widths = new byte[cnt];
+                    for (int i = 0; i < cnt; i++) {
+                        long off = st[8 + i];
+                        long val = st[8 + WRITE_BUFFER_MAX_WORDS + i];
+                        offs[i] = (int) off;
+                        valsLo[i] = (int) val;
+                        valsHi[i] = (int) (val >>> 32);
+                        widths[i] = (byte) st[8 + WRITE_BUFFER_MAX_WORDS * 2 + i];
+                    }
+                    nbt.setIntArray(NBT_WBUF_OFFS, offs);
+                    nbt.setIntArray(NBT_WBUF_VALS_LO, valsLo);
+                    nbt.setIntArray(NBT_WBUF_VALS_HI, valsHi);
+                    nbt.setByteArray(NBT_WBUF_WIDTHS, widths);
+                }
+                return;
+            }
+        }
         nbt.setInteger(NBT_MODE, mode);
         nbt.setInteger(NBT_WCYCLE, wcycle);
         nbt.setInteger(NBT_ACTIVE_CMD, activeCmd);
@@ -1248,6 +1537,66 @@ public final class PFlashCfi01Device implements MmioDevice {
     @Override
     public synchronized void load(NBTTagCompound nbt) {
         boolean prevArrayMode = isArrayMode();
+        if (nativeHandle != 0L) {
+            int newMode = nbt.hasKey(NBT_MODE) ? nbt.getInteger(NBT_MODE) : MODE_READ_ARRAY;
+            if (newMode < MODE_READ_ARRAY || newMode > MODE_READ_STATUS) {
+                newMode = MODE_READ_ARRAY;
+            }
+            int newWcycle = nbt.hasKey(NBT_WCYCLE) ? nbt.getInteger(NBT_WCYCLE) : 0;
+            if (newWcycle < 0 || newWcycle > 3) {
+                newWcycle = 0;
+            }
+            int newActiveCmd = nbt.hasKey(NBT_ACTIVE_CMD) ? (nbt.getInteger(NBT_ACTIVE_CMD) & 0xFF) : 0;
+            int newStatus = nbt.hasKey(NBT_STATUS) ? (nbt.getInteger(NBT_STATUS) & 0xFF) : STATUS_READY;
+            int newWbufRem = nbt.hasKey(NBT_WBUF_REM) ? Math.max(0, nbt.getInteger(NBT_WBUF_REM)) : 0;
+            int newWbufCount = nbt.hasKey(NBT_WBUF_CNT) ? nbt.getInteger(NBT_WBUF_CNT) : 0;
+            newWbufCount = Math.max(0, Math.min(newWbufCount, WRITE_BUFFER_MAX_WORDS));
+            long[] offs = new long[WRITE_BUFFER_MAX_WORDS];
+            long[] vals = new long[WRITE_BUFFER_MAX_WORDS];
+            byte[] widths = new byte[WRITE_BUFFER_MAX_WORDS];
+            if (newWbufCount > 0) {
+                int[] nbtOffs = nbt.getIntArray(NBT_WBUF_OFFS);
+                int[] nbtLo = nbt.getIntArray(NBT_WBUF_VALS_LO);
+                int[] nbtHi = nbt.getIntArray(NBT_WBUF_VALS_HI);
+                byte[] nbtWidths = nbt.getByteArray(NBT_WBUF_WIDTHS);
+                int avail = Math.min(
+                    newWbufCount,
+                    Math.min(
+                        nbtOffs != null ? nbtOffs.length : 0,
+                        Math.min(
+                            nbtLo != null ? nbtLo.length : 0,
+                            Math.min(nbtHi != null ? nbtHi.length : 0, nbtWidths != null ? nbtWidths.length : 0))));
+                newWbufCount = avail;
+                for (int i = 0; i < avail; i++) {
+                    offs[i] = nbtOffs[i] & 0xFFFF_FFFFL;
+                    vals[i] = (nbtLo[i] & 0xFFFF_FFFFL) | ((nbtHi[i] & 0xFFFF_FFFFL) << 32);
+                    widths[i] = nbtWidths[i];
+                }
+            }
+            boolean newDirty = !readOnly && nbt.getBoolean(NBT_DIRTY);
+            long[] st = new long[8 + WRITE_BUFFER_MAX_WORDS * 3];
+            st[0] = newMode;
+            st[1] = newWcycle;
+            st[2] = newActiveCmd;
+            st[3] = newStatus;
+            st[4] = newWbufRem;
+            st[5] = newWbufCount;
+            st[6] = newDirty ? 1L : 0L;
+            for (int i = 0; i < WRITE_BUFFER_MAX_WORDS; i++) {
+                st[8 + i] = offs[i];
+                st[8 + WRITE_BUFFER_MAX_WORDS + i] = vals[i];
+                st[8 + WRITE_BUFFER_MAX_WORDS * 2 + i] = widths[i] & 0xFFL;
+            }
+            NativePlatformBridge.pflashSetState(nativeHandle, st);
+            boolean newArrayMode = isArrayMode();
+            if (prevArrayMode != newArrayMode) {
+                PFlashMirrorListener listener = this.mirrorListener;
+                if (listener != null) {
+                    listener.onArrayModeChanged(newArrayMode);
+                }
+            }
+            return;
+        }
         mode = nbt.hasKey(NBT_MODE) ? nbt.getInteger(NBT_MODE) : MODE_READ_ARRAY;
         if (mode < MODE_READ_ARRAY || mode > MODE_READ_STATUS) {
             mode = MODE_READ_ARRAY;

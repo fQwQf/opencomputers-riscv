@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.zip.CRC32;
 
+import com.ocriscv.platform.NativePlatformBridge;
 import com.ocriscv.platform.SparseDiskBlockBackend;
 import com.ocriscv.platform.VirtioBlockDevice;
 
@@ -162,6 +163,43 @@ public final class GptImageRepair {
             return RepairResult.NO_OP;
         }
 
+        if (NativePlatformBridge.isAvailable()) {
+            long[] nativeResult = NativePlatformBridge
+                .gptRepairBackend(backend, diskBytes, false, sourceVirtualSizeBytes);
+            if (nativeResult != null && nativeResult.length >= 10 && nativeResult[0] != 0L) {
+                if (nativeResult[1] == 0L) {
+                    return RepairResult.NO_OP;
+                }
+                boolean recovered = nativeResult[2] != 0L;
+                boolean updatedGpt = nativeResult[3] != 0L;
+                boolean updatedPmbr = nativeResult[4] != 0L;
+                boolean synthPmbr = nativeResult[5] != 0L;
+                long oldAlt = nativeResult[6];
+                long newAlt = nativeResult[7];
+                long newLastUsable = nativeResult[8];
+                int numEntries = (int) nativeResult[9];
+                String summary = buildSummary(
+                    recovered,
+                    updatedGpt,
+                    updatedPmbr,
+                    synthPmbr,
+                    oldAlt,
+                    newAlt,
+                    newLastUsable,
+                    numEntries);
+                return new RepairResult(
+                    true,
+                    recovered,
+                    updatedGpt,
+                    updatedPmbr,
+                    synthPmbr,
+                    oldAlt,
+                    newAlt,
+                    newLastUsable,
+                    summary);
+            }
+        }
+
         byte[] mbr = new byte[SECTOR_SIZE];
         byte[] lba1 = new byte[SECTOR_SIZE];
         backend.read(0L, mbr, 0, SECTOR_SIZE);
@@ -300,6 +338,47 @@ public final class GptImageRepair {
         long diskLastLba = diskBytes / (long) SECTOR_SIZE - 1L;
         if (diskLastLba < 34L) {
             return RepairResult.NO_OP;
+        }
+
+        if (NativePlatformBridge.isAvailable()) {
+            long[] nativeResult = NativePlatformBridge.gptAutoHealBackend(backend, diskBytes, false);
+            if (nativeResult != null && nativeResult.length >= 10 && nativeResult[0] != 0L) {
+                if (nativeResult[1] == 0L) {
+                    return RepairResult.NO_OP;
+                }
+                boolean recovered = nativeResult[2] != 0L;
+                boolean updatedGpt = nativeResult[3] != 0L;
+                boolean updatedPmbr = nativeResult[4] != 0L;
+                boolean synthPmbr = nativeResult[5] != 0L;
+                long oldAlt = nativeResult[6];
+                long newAlt = nativeResult[7];
+                long newLastUsable = nativeResult[8];
+                int numEntries = (int) nativeResult[9];
+                String summary = buildSummary(
+                    recovered,
+                    updatedGpt,
+                    updatedPmbr,
+                    synthPmbr,
+                    oldAlt,
+                    newAlt,
+                    newLastUsable,
+                    numEntries);
+                if (backend instanceof SparseDiskBlockBackend) {
+                    ((SparseDiskBlockBackend) backend).flushAsync();
+                } else {
+                    backend.flush();
+                }
+                return new RepairResult(
+                    true,
+                    recovered,
+                    updatedGpt,
+                    updatedPmbr,
+                    synthPmbr,
+                    oldAlt,
+                    newAlt,
+                    newLastUsable,
+                    summary);
+            }
         }
 
         byte[] mbr = new byte[SECTOR_SIZE];

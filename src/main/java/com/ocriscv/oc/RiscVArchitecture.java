@@ -5755,8 +5755,16 @@ public class RiscVArchitecture implements Architecture, OcValueCodec.ValueHandle
             session.detachPFlash(0);
             session.detachPFlash(1);
         }
+        PFlashCfi01Device oldPflash0 = this.pflash0;
+        PFlashCfi01Device oldPflash1 = this.pflash1;
         this.pflash0 = null;
         this.pflash1 = null;
+        if (oldPflash0 != null) {
+            oldPflash0.close();
+        }
+        if (oldPflash1 != null) {
+            oldPflash1.close();
+        }
         this.fwCfg = null;
         this.goldfishRtc = null;
         this.edk2NvramFile = null;

@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import com.ocriscv.platform.NativePlatformBridge;
 import com.ocriscv.platform.VirtioBlockDevice;
 
 /**
@@ -44,6 +45,7 @@ public final class FatEspReader {
 
     private final VirtioBlockDevice.BlockBackend backend;
     private final FatType fatType;
+    private final boolean nativeBacked;
     private final int bytesPerSector;
     private final int sectorsPerCluster;
     private final int clusterSizeBytes;
@@ -60,6 +62,7 @@ public final class FatEspReader {
         int rootCluster, long dataOffsetBytes, int totalClusters) {
         this.backend = backend;
         this.fatType = fatType;
+        this.nativeBacked = false;
         this.bytesPerSector = bytesPerSector;
         this.sectorsPerCluster = sectorsPerCluster;
         this.clusterSizeBytes = bytesPerSector * sectorsPerCluster;
@@ -72,6 +75,22 @@ public final class FatEspReader {
         this.totalClusters = totalClusters;
     }
 
+    private FatEspReader(VirtioBlockDevice.BlockBackend backend, FatType fatType) {
+        this.backend = backend;
+        this.fatType = fatType;
+        this.nativeBacked = true;
+        this.bytesPerSector = 0;
+        this.sectorsPerCluster = 0;
+        this.clusterSizeBytes = 0;
+        this.fatOffsetBytes = 0L;
+        this.fatSizeBytes = 0L;
+        this.rootDirOffsetBytes = 0L;
+        this.rootDirSizeBytes = 0;
+        this.rootCluster = 0;
+        this.dataOffsetBytes = 0L;
+        this.totalClusters = 0;
+    }
+
     /**
      * Parses a FAT12/FAT16/FAT32 Bios Parameter Block from {@code backend} and returns a reader,
      * or {@code null} if {@code backend} does not contain a valid FAT filesystem.
@@ -79,6 +98,17 @@ public final class FatEspReader {
     public static FatEspReader open(VirtioBlockDevice.BlockBackend backend) throws IOException {
         if (backend == null || backend.getSizeBytes() < 512L) {
             return null;
+        }
+        if (NativePlatformBridge.isAvailable()) {
+            int nativeType = NativePlatformBridge
+                .fatProbeBackend(backend, backend.getSizeBytes(), backend.isReadOnly());
+            if (nativeType == 12 || nativeType == 16 || nativeType == 32) {
+                FatType type = nativeType == 12 ? FatType.FAT12 : (nativeType == 16 ? FatType.FAT16 : FatType.FAT32);
+                return new FatEspReader(backend, type);
+            }
+            if (nativeType == 0) {
+                return null;
+            }
         }
         byte[] bpb = new byte[512];
         backend.read(0L, bpb, 0, 512);
@@ -164,10 +194,38 @@ public final class FatEspReader {
     }
 
     public boolean exists(String path) throws IOException {
+        if (nativeBacked) {
+            long[] st = NativePlatformBridge.fatStatBackend(
+                backend, backend.getSizeBytes(), backend.isReadOnly(), nativePath(path));
+            return st != null && st.length >= 5 && st[0] == 1L && st[1] == 1L;
+        }
         return resolvePath(path) != null;
     }
 
     public List<DirEntry> listDirectory(String path) throws IOException {
+        if (nativeBacked) {
+            String[] lines = NativePlatformBridge.fatListBackend(
+                backend, backend.getSizeBytes(), backend.isReadOnly(), nativePath(path));
+            if (lines == null) {
+                return null;
+            }
+            List<DirEntry> out = new ArrayList<DirEntry>(lines.length);
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                int p1 = line.indexOf('|');
+                int p2 = p1 < 0 ? -1 : line.indexOf('|', p1 + 1);
+                int p3 = p2 < 0 ? -1 : line.indexOf('|', p2 + 1);
+                if (p1 <= 0 || p2 < 0 || p3 < 0) {
+                    continue;
+                }
+                boolean dir = line.charAt(0) == 'd';
+                int cluster = (int) Long.parseLong(line.substring(p1 + 1, p2));
+                long size = Long.parseLong(line.substring(p2 + 1, p3));
+                String name = line.substring(p3 + 1);
+                out.add(new DirEntry(name, dir, cluster, size));
+            }
+            return out;
+        }
         List<String> segments = splitPath(path);
         if (segments.isEmpty()) {
             return parseDirectoryEntries(readRootDirectoryBytes(), fatType);
@@ -184,6 +242,25 @@ public final class FatEspReader {
      * if not found or if the target is a directory.
      */
     public byte[] readFile(String path, int maxBytes) throws IOException {
+        if (nativeBacked) {
+            long[] st = NativePlatformBridge.fatStatBackend(
+                backend, backend.getSizeBytes(), backend.isReadOnly(), nativePath(path));
+            if (st == null || st.length < 5 || st[1] != 1L) {
+                return null;
+            }
+            if (st[2] != 0L) {
+                return null;
+            }
+            long size = st[4];
+            if (size > maxBytes) {
+                throw new IOException("FAT file " + path + " (" + size + " bytes) exceeds limit " + maxBytes);
+            }
+            if (size == 0L) {
+                return new byte[0];
+            }
+            return NativePlatformBridge.fatReadFileBackend(
+                backend, backend.getSizeBytes(), backend.isReadOnly(), nativePath(path), maxBytes);
+        }
         DirEntry entry = resolvePath(path);
         if (entry == null || entry.directory) {
             return null;
@@ -384,6 +461,26 @@ public final class FatEspReader {
             ext = ext.toLowerCase(Locale.ROOT);
         }
         return ext.isEmpty() ? base : (base + "." + ext);
+    }
+
+    private static String nativePath(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "/";
+        }
+        String norm = raw.replace('\\', '/');
+        String[] parts = norm.split("/");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            String s = parts[i].trim();
+            if (s.isEmpty() || ".".equals(s)) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append('/');
+            }
+            sb.append(s);
+        }
+        return sb.length() == 0 ? "/" : sb.toString();
     }
 
     private static List<String> splitPath(String raw) {

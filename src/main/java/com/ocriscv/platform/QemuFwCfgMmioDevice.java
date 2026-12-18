@@ -83,6 +83,7 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
     private static final String NBT_NUM_HARTS = "fwCfgNumHarts";
 
     private final RamMemory ram;
+    private final long nativeHandle;
     private final Map<Integer, byte[]> entries = new HashMap<Integer, byte[]>();
     private final TreeMap<String, byte[]> files = new TreeMap<String, byte[]>();
 
@@ -103,7 +104,16 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
         this.ram = ram;
         this.bootMenuWaitMs = clampBootMenuWaitMs(bootMenuWaitMs);
         this.nographic = nographic;
+        long handle = 0L;
+        if (ram != null && ram.getNativeHandle() != 0L) {
+            handle = NativePlatformBridge.fwcfgCreate(ram.getNativeHandle(), this.bootMenuWaitMs, nographic, numHarts);
+        }
+        this.nativeHandle = handle;
         rebuildStandardEntriesLocked();
+    }
+
+    private boolean useNative() {
+        return nativeHandle != 0L;
     }
 
     private static int clampBootMenuWaitMs(int waitMs) {
@@ -160,6 +170,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
     /** Updates {@code etc/boot-menu-wait} timeout in milliseconds (clamped to {@code 0..65535}). */
     public synchronized void setBootMenuWaitMs(int waitMs) {
         this.bootMenuWaitMs = clampBootMenuWaitMs(waitMs);
+        if (useNative()) {
+            NativePlatformBridge.fwcfgSetBootMenuWait(nativeHandle, this.bootMenuWaitMs);
+        }
         files.put(FILE_BOOT_MENU_WAIT, encodeLe16(this.bootMenuWaitMs));
         rebuildFileDirectoryLocked();
     }
@@ -171,6 +184,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
     /** Updates {@code FW_CFG_NOGRAPHIC} ({@code 0} = graphics active, {@code 1} = serial only). */
     public synchronized void setNographic(boolean nographic) {
         this.nographic = nographic;
+        if (useNative()) {
+            NativePlatformBridge.fwcfgSetNographic(nativeHandle, nographic);
+        }
         entries.put(Integer.valueOf(FW_CFG_NOGRAPHIC), encodeLe16(nographic ? 1 : 0));
     }
 
@@ -182,6 +198,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
     public synchronized void setNumHarts(int numHarts) {
         int clamped = Math.max(1, Math.min(8, numHarts));
         this.numHarts = clamped;
+        if (useNative()) {
+            NativePlatformBridge.fwcfgSetNumHarts(nativeHandle, clamped);
+        }
         entries.put(Integer.valueOf(FW_CFG_NB_CPUS), encodeLe16(clamped));
         entries.put(Integer.valueOf(FW_CFG_MAX_CPUS), encodeLe16(clamped));
     }
@@ -195,22 +214,35 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
         if (name == null || name.isEmpty() || name.length() >= FILE_NAME_MAX_BYTES) {
             throw new IllegalArgumentException("Invalid fw_cfg filename: " + name);
         }
-        files.put(name, data != null ? Arrays.copyOf(data, data.length) : EMPTY_BYTES);
+        byte[] copy = data != null ? Arrays.copyOf(data, data.length) : EMPTY_BYTES;
+        if (useNative()) {
+            NativePlatformBridge.fwcfgPutFile(nativeHandle, name, copy);
+        }
+        files.put(name, copy);
         rebuildFileDirectoryLocked();
     }
 
     /** Removes a named {@code fw_cfg} file entry. */
     public synchronized void removeFile(String name) {
         if (name != null && files.remove(name) != null) {
+            if (useNative()) {
+                NativePlatformBridge.fwcfgRemoveFile(nativeHandle, name);
+            }
             rebuildFileDirectoryLocked();
         }
     }
 
     public synchronized int getCurrentSelector() {
+        if (useNative()) {
+            return NativePlatformBridge.fwcfgSelector(nativeHandle) & 0xFFFF;
+        }
         return selector;
     }
 
     public synchronized long getCurrentDataOffset() {
+        if (useNative()) {
+            return NativePlatformBridge.fwcfgDataOffset(nativeHandle);
+        }
         return dataOffset;
     }
 
@@ -254,6 +286,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized int read8(long offset) {
+        if (useNative()) {
+            return (int) (NativePlatformBridge.fwcfgRead(nativeHandle, offset, 1) & 0xFFL);
+        }
         if (offset >= REG_DATA && offset < REG_SELECTOR) {
             return readNextDataByteLocked();
         }
@@ -265,6 +300,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized int read16(long offset) {
+        if (useNative()) {
+            return (int) (NativePlatformBridge.fwcfgRead(nativeHandle, offset, 2) & 0xFFFFL);
+        }
         if (offset >= REG_DATA && offset + 2L <= REG_SELECTOR) {
             int b0 = readNextDataByteLocked();
             int b1 = readNextDataByteLocked();
@@ -279,6 +317,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized int read32(long offset) {
+        if (useNative()) {
+            return (int) NativePlatformBridge.fwcfgRead(nativeHandle, offset, 4);
+        }
         if (offset >= REG_DATA && offset + 4L <= REG_SELECTOR) {
             int b0 = readNextDataByteLocked();
             int b1 = readNextDataByteLocked();
@@ -297,6 +338,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized long read64(long offset) {
+        if (useNative()) {
+            return NativePlatformBridge.fwcfgRead(nativeHandle, offset, 8);
+        }
         if (offset == REG_DATA) {
             long lo = read32(REG_DATA) & 0xFFFF_FFFFL;
             long hi = read32(REG_DATA) & 0xFFFF_FFFFL;
@@ -316,6 +360,10 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized void write8(long offset, int value) {
+        if (useNative()) {
+            NativePlatformBridge.fwcfgWrite(nativeHandle, offset, 1, value & 0xFFL);
+            return;
+        }
         if (offset == REG_SELECTOR) {
             pendingSelectorHiByte = value & 0xFF;
         } else if (offset == REG_SELECTOR + 1L) {
@@ -327,6 +375,10 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized void write16(long offset, int value) {
+        if (useNative()) {
+            NativePlatformBridge.fwcfgWrite(nativeHandle, offset, 2, value & 0xFFFFL);
+            return;
+        }
         if (offset == REG_SELECTOR) {
             // Big-endian 16-bit write on LE bus: byte at +0x08 is low 8 bits of value (MSB of selector).
             int sel = ((value & 0xFF) << 8) | ((value >>> 8) & 0xFF);
@@ -336,6 +388,10 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized void write32(long offset, int value) {
+        if (useNative()) {
+            NativePlatformBridge.fwcfgWrite(nativeHandle, offset, 4, value & 0xFFFF_FFFFL);
+            return;
+        }
         if (offset == REG_SELECTOR) {
             int sel = ((value & 0xFF) << 8) | ((value >>> 8) & 0xFF);
             selectEntryLocked(sel);
@@ -351,6 +407,10 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized void write64(long offset, long value) {
+        if (useNative()) {
+            NativePlatformBridge.fwcfgWrite(nativeHandle, offset, 8, value);
+            return;
+        }
         if (offset == REG_DMA_ADDR) {
             dmaAddrHigh = 0L;
             long descAddr = Long.reverseBytes(value);
@@ -464,6 +524,9 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized void reset() {
+        if (useNative()) {
+            NativePlatformBridge.fwcfgReset(nativeHandle);
+        }
         selector = 0;
         dataOffset = 0L;
         dmaAddrHigh = 0L;
@@ -486,9 +549,12 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
 
     @Override
     public synchronized void save(NBTTagCompound nbt) {
-        nbt.setInteger(NBT_SELECTOR, selector);
-        nbt.setLong(NBT_DATA_OFFSET, dataOffset);
-        nbt.setLong(NBT_DMA_ADDR_HI, dmaAddrHigh);
+        int sel = useNative() ? NativePlatformBridge.fwcfgSelector(nativeHandle) : selector;
+        long off = useNative() ? NativePlatformBridge.fwcfgDataOffset(nativeHandle) : dataOffset;
+        long dmaHi = useNative() ? NativePlatformBridge.fwcfgDmaHigh(nativeHandle) : dmaAddrHigh;
+        nbt.setInteger(NBT_SELECTOR, sel & 0xFFFF);
+        nbt.setLong(NBT_DATA_OFFSET, off);
+        nbt.setLong(NBT_DMA_ADDR_HI, dmaHi & 0xFFFF_FFFFL);
         nbt.setInteger(NBT_BOOT_MENU_WAIT_MS, bootMenuWaitMs);
         nbt.setBoolean(NBT_NOGRAPHIC, nographic);
         nbt.setInteger(NBT_NUM_HARTS, numHarts);
@@ -510,6 +576,17 @@ public final class QemuFwCfgMmioDevice implements MmioDevice {
             numHarts = Math.max(1, Math.min(8, nbt.getInteger(NBT_NUM_HARTS)));
         }
         rebuildStandardEntriesLocked();
+        if (useNative()) {
+            NativePlatformBridge.fwcfgSetBootMenuWait(nativeHandle, bootMenuWaitMs);
+            NativePlatformBridge.fwcfgSetNographic(nativeHandle, nographic);
+            NativePlatformBridge.fwcfgSetNumHarts(nativeHandle, numHarts);
+            NativePlatformBridge.fwcfgSetSelector(nativeHandle, selector);
+            NativePlatformBridge.fwcfgSetDataOffset(nativeHandle, dataOffset);
+            NativePlatformBridge.fwcfgSetDmaHigh(nativeHandle, dmaAddrHigh);
+            for (Map.Entry<String, byte[]> en : files.entrySet()) {
+                NativePlatformBridge.fwcfgPutFile(nativeHandle, en.getKey(), en.getValue());
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

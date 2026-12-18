@@ -76,6 +76,193 @@ public final class NativePlatformBridge {
     }
 
 
+    public static long[] gptAutoHealBackend(Object backend, long diskBytes, boolean readOnly) {
+        if (!isAvailable() || backend == null || diskBytes < 0L) return null;
+        try {
+            return nativeGptAutoHealBackend(backend, diskBytes, readOnly);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static long pflashCreate(long baseAddr, int sizeBytes, boolean readOnly, int initialFill) {
+        if (!isAvailable()) return 0L;
+        try { return nativePflashCreate(baseAddr, sizeBytes, readOnly, initialFill); } catch (Throwable t) { return 0L; }
+    }
+    public static void pflashDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativePflashDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static long pflashRead(long handle, long offset, int width) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativePflashRead(handle, offset, width); } catch (Throwable t) { return 0L; }
+    }
+    public static void pflashWrite(long handle, long offset, int width, long value, Object listener) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativePflashWrite(handle, offset, width, value, listener); } catch (Throwable ignored) {}
+    }
+    public static void pflashReset(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativePflashReset(handle); } catch (Throwable ignored) {}
+    }
+    public static boolean pflashIsArrayMode(long handle) {
+        if (handle == 0L || !isAvailable()) return true;
+        try { return nativePflashIsArrayMode(handle); } catch (Throwable t) { return true; }
+    }
+    public static int pflashCfiMode(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativePflashCfiMode(handle); } catch (Throwable t) { return 0; }
+    }
+    public static int pflashStatusRegister(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativePflashStatusRegister(handle); } catch (Throwable t) { return 0; }
+    }
+    public static boolean pflashIsDirty(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativePflashIsDirty(handle); } catch (Throwable t) { return false; }
+    }
+    public static long pflashLastDirtyNanos(long handle) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativePflashLastDirtyNanos(handle); } catch (Throwable t) { return 0L; }
+    }
+    public static long pflashDirtyGeneration(long handle) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativePflashDirtyGeneration(handle); } catch (Throwable t) { return 0L; }
+    }
+    public static void pflashClearDirty(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativePflashClearDirty(handle); } catch (Throwable ignored) {}
+    }
+    public static boolean pflashClearDirtyIfGenerationMatches(long handle, long expectedGeneration) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativePflashClearDirtyIfGenerationMatches(handle, expectedGeneration); } catch (Throwable t) { return false; }
+    }
+    public static void pflashMarkDirty(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativePflashMarkDirty(handle); } catch (Throwable ignored) {}
+    }
+    public static int pflashAllocatedPageCount(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativePflashAllocatedPageCount(handle); } catch (Throwable t) { return 0; }
+    }
+    public static long pflashCrc32(long handle) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativePflashCrc32(handle); } catch (Throwable t) { return 0L; }
+    }
+    public static boolean pflashIsPageUniform(long handle, int pageIndex) {
+        if (handle == 0L || !isAvailable()) return true;
+        try { return nativePflashIsPageUniform(handle, pageIndex); } catch (Throwable t) { return true; }
+    }
+    public static int pflashClassifyPage(long handle, int pageIndex) {
+        if (handle == 0L || !isAvailable()) return -1;
+        try { return nativePflashClassifyPage(handle, pageIndex); } catch (Throwable t) { return -1; }
+    }
+    public static boolean pflashReadRaw(long handle, long offset, byte[] dst, int dstOff, int len) {
+        if (handle == 0L || dst == null || !isAvailable()) return false;
+        try { return nativePflashReadRaw(handle, offset, dst, dstOff, len); } catch (Throwable t) { return false; }
+    }
+    public static boolean pflashPageMeta(long handle, byte[] fills, byte[] allocated) {
+        if (handle == 0L || fills == null || allocated == null || !isAvailable()) return false;
+        try { return nativePflashPageMeta(handle, fills, allocated); } catch (Throwable t) { return false; }
+    }
+    public static boolean pflashImportSparse(long handle, byte[][] pages, byte[] fills, boolean clearDirty,
+        boolean allowReadOnly, Object listener) {
+        if (handle == 0L || pages == null || fills == null || !isAvailable()) return false;
+        try {
+            return nativePflashImportSparse(handle, pages, fills, clearDirty, allowReadOnly, listener);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+    public static long[] pflashGetState(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativePflashGetState(handle); } catch (Throwable t) { return null; }
+    }
+    public static void pflashSetState(long handle, long[] state) {
+        if (handle == 0L || state == null || !isAvailable()) return;
+        try { nativePflashSetState(handle, state); } catch (Throwable ignored) {}
+    }
+
+    public static long bochsCreate(int preferredWidth, int preferredHeight) {
+        if (!isAvailable()) return 0L;
+        try { return nativeBochsCreate(preferredWidth, preferredHeight); } catch (Throwable t) { return 0L; }
+    }
+    public static void bochsDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeBochsDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static long bochsMmioRead(long handle, long offset, int width) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeBochsMmioRead(handle, offset, width); } catch (Throwable t) { return 0L; }
+    }
+    public static void bochsMmioWrite(long handle, long offset, int width, long value) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeBochsMmioWrite(handle, offset, width, value); } catch (Throwable ignored) {}
+    }
+    public static void bochsSetPreferredResolution(long handle, int width, int height) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeBochsSetPreferredResolution(handle, width, height); } catch (Throwable ignored) {}
+    }
+    public static void bochsReset(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeBochsReset(handle); } catch (Throwable ignored) {}
+    }
+    public static void bochsSetOsModeSet(long handle, boolean set) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeBochsSetOsModeSet(handle, set); } catch (Throwable ignored) {}
+    }
+    public static byte[] bochsCopyEdid(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeBochsCopyEdid(handle); } catch (Throwable t) { return null; }
+    }
+    public static long[] bochsGetState(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeBochsGetState(handle); } catch (Throwable t) { return null; }
+    }
+    public static void bochsSetState(long handle, long[] state) {
+        if (handle == 0L || state == null || !isAvailable()) return;
+        try { nativeBochsSetState(handle, state); } catch (Throwable ignored) {}
+    }
+
+    public static long[] gptRepairBackend(Object backend, long diskBytes, boolean readOnly,
+        long sourceVirtualSizeBytes) {
+        if (!isAvailable() || backend == null || diskBytes < 0L || sourceVirtualSizeBytes < 0L) return null;
+        try {
+            return nativeGptRepairBackend(backend, diskBytes, readOnly, sourceVirtualSizeBytes);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static long[] bootLinux(long machineHandle, byte[] kernel, byte[] initrd, String bootargs,
+        int virtioBlkCount, int fdtFlags, long framebufferBase, int framebufferWidth, int framebufferHeight,
+        int numHarts, byte[] rngSeed) {
+        if (!isAvailable() || machineHandle == 0L || kernel == null || kernel.length == 0) return null;
+        try {
+            return nativeBootLinux(machineHandle, kernel, initrd, bootargs, virtioBlkCount, fdtFlags,
+                framebufferBase, framebufferWidth, framebufferHeight, numHarts, rngSeed);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static byte[] nvramEncodeSparse(int flashSize, byte[] tagTable, byte[] literalPages) {
+        if (!isAvailable() || tagTable == null || flashSize <= 0) return null;
+        try {
+            return nativeNvramEncode(flashSize, tagTable, literalPages != null ? literalPages : new byte[0]);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+    public static byte[] nvramDecodeSparse(byte[] encoded, int flashSize, boolean requireFvhSignature) {
+        if (!isAvailable() || encoded == null || flashSize <= 0) return null;
+        try {
+            return nativeNvramDecode(encoded, flashSize, requireFvhSignature);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     public static byte[] zlibCompressStored(byte[] src) {
         if (!isAvailable() || src == null) return null;
         try { return nativeZlibCompress(src); } catch (Throwable t) { return null; }
@@ -224,6 +411,162 @@ public final class NativePlatformBridge {
         try { nativeRtcSetState(handle, state); } catch (Throwable ignored) {}
     }
 
+
+    public static long fwcfgCreate(long machineHandle, int waitMs, boolean nographic, int numHarts) {
+        if (!isAvailable() || machineHandle == 0L) return 0L;
+        try { return nativeFwcfgCreate(machineHandle, waitMs, nographic, numHarts); } catch (Throwable t) { return 0L; }
+    }
+    public static void fwcfgDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static long fwcfgRead(long handle, long offset, int width) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeFwcfgRead(handle, offset, width); } catch (Throwable t) { return 0L; }
+    }
+    public static void fwcfgWrite(long handle, long offset, int width, long value) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgWrite(handle, offset, width, value); } catch (Throwable ignored) {}
+    }
+    public static void fwcfgReset(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgReset(handle); } catch (Throwable ignored) {}
+    }
+    public static void fwcfgSetBootMenuWait(long handle, int waitMs) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgSetBootMenuWait(handle, waitMs); } catch (Throwable ignored) {}
+    }
+    public static void fwcfgSetNographic(long handle, boolean nographic) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgSetNographic(handle, nographic); } catch (Throwable ignored) {}
+    }
+    public static void fwcfgSetNumHarts(long handle, int numHarts) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgSetNumHarts(handle, numHarts); } catch (Throwable ignored) {}
+    }
+    public static boolean fwcfgPutFile(long handle, String name, byte[] data) {
+        if (handle == 0L || name == null || !isAvailable()) return false;
+        try { return nativeFwcfgPutFile(handle, name, data); } catch (Throwable t) { return false; }
+    }
+    public static void fwcfgRemoveFile(long handle, String name) {
+        if (handle == 0L || name == null || !isAvailable()) return;
+        try { nativeFwcfgRemoveFile(handle, name); } catch (Throwable ignored) {}
+    }
+    public static int fwcfgSelector(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativeFwcfgSelector(handle); } catch (Throwable t) { return 0; }
+    }
+    public static void fwcfgSetSelector(long handle, int selector) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgSetSelector(handle, selector); } catch (Throwable ignored) {}
+    }
+    public static long fwcfgDataOffset(long handle) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeFwcfgDataOffset(handle); } catch (Throwable t) { return 0L; }
+    }
+    public static void fwcfgSetDataOffset(long handle, long offset) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgSetDataOffset(handle, offset); } catch (Throwable ignored) {}
+    }
+    public static long fwcfgDmaHigh(long handle) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeFwcfgDmaHigh(handle); } catch (Throwable t) { return 0L; }
+    }
+    public static void fwcfgSetDmaHigh(long handle, long high) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeFwcfgSetDmaHigh(handle, high); } catch (Throwable ignored) {}
+    }
+
+
+    public static long uartCreate(long baseAddr) {
+        if (!isAvailable()) return 0L;
+        try { return nativeUartCreate(baseAddr); } catch (Throwable t) { return 0L; }
+    }
+    public static void uartDestroy(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeUartDestroy(handle); } catch (Throwable ignored) {}
+    }
+    public static long uartRead(long handle, long offset, int width) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeUartRead(handle, offset, width); } catch (Throwable t) { return 0L; }
+    }
+    public static void uartWrite(long handle, long offset, int width, long value) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeUartWrite(handle, offset, width, value); } catch (Throwable ignored) {}
+    }
+    public static void uartReset(long handle) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeUartReset(handle); } catch (Throwable ignored) {}
+    }
+    public static void uartPushRxByte(long handle, int value) {
+        if (handle == 0L || !isAvailable()) return;
+        try { nativeUartPushRxByte(handle, value); } catch (Throwable ignored) {}
+    }
+    public static void uartPushRxBytes(long handle, byte[] data, int off, int len) {
+        if (handle == 0L || data == null || !isAvailable()) return;
+        try { nativeUartPushRxBytes(handle, data, off, len); } catch (Throwable ignored) {}
+    }
+    public static int uartPollRx(long handle) {
+        if (handle == 0L || !isAvailable()) return -1;
+        try { return nativeUartPollRx(handle); } catch (Throwable t) { return -1; }
+    }
+    public static byte[] uartDrainTx(long handle) {
+        if (handle == 0L || !isAvailable()) return new byte[0];
+        try { byte[] r = nativeUartDrainTx(handle); return r != null ? r : new byte[0]; } catch (Throwable t) { return new byte[0]; }
+    }
+    public static boolean uartHostWrite(long handle, byte[] data, int off, int len) {
+        if (handle == 0L || data == null || !isAvailable()) return false;
+        try { return nativeUartHostWrite(handle, data, off, len); } catch (Throwable t) { return false; }
+    }
+    public static boolean uartTakeQuery(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeUartTakeQuery(handle); } catch (Throwable t) { return false; }
+    }
+    public static long uartStateVersion(long handle) {
+        if (handle == 0L || !isAvailable()) return 0L;
+        try { return nativeUartStateVersion(handle); } catch (Throwable t) { return 0L; }
+    }
+    public static int uartTxCount(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativeUartTxCount(handle); } catch (Throwable t) { return 0; }
+    }
+    public static int uartRxCount(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativeUartRxCount(handle); } catch (Throwable t) { return 0; }
+    }
+    public static int uartAvailableRxSpace(long handle) {
+        if (handle == 0L || !isAvailable()) return 0;
+        try { return nativeUartAvailableRxSpace(handle); } catch (Throwable t) { return 0; }
+    }
+    public static boolean uartFastTxSafe(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeUartFastTxSafe(handle); } catch (Throwable t) { return false; }
+    }
+    public static boolean uartIrqAsserted(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeUartIrqAsserted(handle); } catch (Throwable t) { return false; }
+    }
+    public static boolean uartRxIrqEnabled(long handle) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeUartRxIrqEnabled(handle); } catch (Throwable t) { return false; }
+    }
+    public static int[] uartStateRegs(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeUartStateRegs(handle); } catch (Throwable t) { return null; }
+    }
+    public static byte[] uartCopyRx(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeUartCopyRx(handle); } catch (Throwable t) { return null; }
+    }
+    public static byte[] uartCopyTx(long handle) {
+        if (handle == 0L || !isAvailable()) return null;
+        try { return nativeUartCopyTx(handle); } catch (Throwable t) { return null; }
+    }
+    public static boolean uartImportState(long handle, int[] regs, byte[] rx, byte[] tx) {
+        if (handle == 0L || !isAvailable()) return false;
+        try { return nativeUartImportState(handle, regs, rx, tx); } catch (Throwable t) { return false; }
+    }
+
     private static native int nativeVersion();
 
     public static long[] probeDisk(String path) {
@@ -364,6 +707,39 @@ public final class NativePlatformBridge {
         }
     }
 
+    public static int fatProbeBackend(Object backend, long diskBytes, boolean readOnly) {
+        if (!isAvailable() || backend == null || diskBytes < 512L) return -1;
+        try {
+            return nativeFatProbeBackend(backend, diskBytes, readOnly);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+    public static long[] fatStatBackend(Object backend, long diskBytes, boolean readOnly, String path) {
+        if (!isAvailable() || backend == null || diskBytes < 512L || path == null) return null;
+        try {
+            return nativeFatStatBackend(backend, diskBytes, readOnly, path);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+    public static String[] fatListBackend(Object backend, long diskBytes, boolean readOnly, String path) {
+        if (!isAvailable() || backend == null || diskBytes < 512L || path == null) return null;
+        try {
+            return nativeFatListBackend(backend, diskBytes, readOnly, path);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+    public static byte[] fatReadFileBackend(Object backend, long diskBytes, boolean readOnly, String path, long maxBytes) {
+        if (!isAvailable() || backend == null || diskBytes < 512L || path == null || maxBytes < 0L) return null;
+        try {
+            return nativeFatReadFileBackend(backend, diskBytes, readOnly, path, maxBytes);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     public static String[] fatList(long diskHandle, String path) {
         if (!isAvailable() || diskHandle == 0L) return null;
         try {
@@ -377,6 +753,15 @@ public final class NativePlatformBridge {
         if (!isAvailable() || diskHandle == 0L || path == null) return null;
         try {
             return nativeFatReadFile(diskHandle, path, maxBytes);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static String[] firmwareScanBackend(Object backend, long diskBytes, boolean readOnly) {
+        if (!isAvailable() || backend == null || diskBytes < 512L) return null;
+        try {
+            return nativeFirmwareScanBackend(backend, diskBytes, readOnly);
         } catch (Throwable t) {
             return null;
         }
@@ -417,8 +802,14 @@ public final class NativePlatformBridge {
         int channels, short[] pcmOut, int pcmOffset);
     private static native long[] nativePe32PlusInspect(byte[] data);
     private static native long[] nativePe32PlusLoad(long machineHandle, byte[] data, long loadAddr);
+    private static native int nativeFatProbeBackend(Object backend, long diskBytes, boolean readOnly);
+    private static native long[] nativeFatStatBackend(Object backend, long diskBytes, boolean readOnly, String path);
+    private static native String[] nativeFatListBackend(Object backend, long diskBytes, boolean readOnly, String path);
+    private static native byte[] nativeFatReadFileBackend(Object backend, long diskBytes, boolean readOnly, String path,
+        long maxBytes);
     private static native String[] nativeFatList(long diskHandle, String path);
     private static native byte[] nativeFatReadFile(long diskHandle, String path, long maxBytes);
+    private static native String[] nativeFirmwareScanBackend(Object backend, long diskBytes, boolean readOnly);
     private static native String[] nativeFirmwareScan(long diskHandle);
     private static native long[] nativeUefiLoadFromDisk(long machineHandle, long diskHandle, long loadAddr, String path);
     private static native long nativeSysconCreate();
@@ -428,6 +819,48 @@ public final class NativePlatformBridge {
     private static native void nativeSysconReset(long handle);
     private static native int nativeSysconAction(long handle);
     private static native int nativeSysconClear(long handle);
+    private static native long nativePflashCreate(long baseAddr, int sizeBytes, boolean readOnly, int initialFill);
+    private static native void nativePflashDestroy(long handle);
+    private static native long nativePflashRead(long handle, long offset, int width);
+    private static native void nativePflashWrite(long handle, long offset, int width, long value, Object listener);
+    private static native void nativePflashReset(long handle);
+    private static native boolean nativePflashIsArrayMode(long handle);
+    private static native int nativePflashCfiMode(long handle);
+    private static native int nativePflashStatusRegister(long handle);
+    private static native boolean nativePflashIsDirty(long handle);
+    private static native long nativePflashLastDirtyNanos(long handle);
+    private static native long nativePflashDirtyGeneration(long handle);
+    private static native void nativePflashClearDirty(long handle);
+    private static native boolean nativePflashClearDirtyIfGenerationMatches(long handle, long expectedGeneration);
+    private static native void nativePflashMarkDirty(long handle);
+    private static native int nativePflashAllocatedPageCount(long handle);
+    private static native long nativePflashCrc32(long handle);
+    private static native boolean nativePflashIsPageUniform(long handle, int pageIndex);
+    private static native int nativePflashClassifyPage(long handle, int pageIndex);
+    private static native boolean nativePflashReadRaw(long handle, long offset, byte[] dst, int dstOff, int len);
+    private static native boolean nativePflashPageMeta(long handle, byte[] fills, byte[] allocated);
+    private static native boolean nativePflashImportSparse(long handle, byte[][] pages, byte[] fills,
+        boolean clearDirty, boolean allowReadOnly, Object listener);
+    private static native long[] nativePflashGetState(long handle);
+    private static native void nativePflashSetState(long handle, long[] state);
+    private static native long nativeBochsCreate(int preferredWidth, int preferredHeight);
+    private static native void nativeBochsDestroy(long handle);
+    private static native long nativeBochsMmioRead(long handle, long offset, int width);
+    private static native void nativeBochsMmioWrite(long handle, long offset, int width, long value);
+    private static native void nativeBochsSetPreferredResolution(long handle, int width, int height);
+    private static native void nativeBochsReset(long handle);
+    private static native void nativeBochsSetOsModeSet(long handle, boolean set);
+    private static native byte[] nativeBochsCopyEdid(long handle);
+    private static native long[] nativeBochsGetState(long handle);
+    private static native void nativeBochsSetState(long handle, long[] state);
+    private static native long[] nativeGptRepairBackend(Object backend, long diskBytes, boolean readOnly,
+        long sourceVirtualSizeBytes);
+    private static native long[] nativeGptAutoHealBackend(Object backend, long diskBytes, boolean readOnly);
+    private static native long[] nativeBootLinux(long machineHandle, byte[] kernel, byte[] initrd, String bootargs,
+        int virtioBlkCount, int fdtFlags, long framebufferBase, int framebufferWidth, int framebufferHeight,
+        int numHarts, byte[] rngSeed);
+    private static native byte[] nativeNvramEncode(int flashSize, byte[] tagTable, byte[] literalPages);
+    private static native byte[] nativeNvramDecode(byte[] encoded, int flashSize, boolean requireFvhSignature);
     private static native byte[] nativeZlibCompress(byte[] src);
     private static native byte[] nativeZlibDecompress(byte[] src, int maxOutBytes);
     private static native long nativeTerminalCreate(int width, int height);
@@ -463,4 +896,42 @@ public final class NativePlatformBridge {
     private static native boolean nativeRtcIrqPending(long handle);
     private static native long[] nativeRtcGetState(long handle);
     private static native void nativeRtcSetState(long handle, long[] state);
+    private static native long nativeFwcfgCreate(long machineHandle, int waitMs, boolean nographic, int numHarts);
+    private static native void nativeFwcfgDestroy(long handle);
+    private static native long nativeFwcfgRead(long handle, long offset, int width);
+    private static native void nativeFwcfgWrite(long handle, long offset, int width, long value);
+    private static native void nativeFwcfgReset(long handle);
+    private static native void nativeFwcfgSetBootMenuWait(long handle, int waitMs);
+    private static native void nativeFwcfgSetNographic(long handle, boolean nographic);
+    private static native void nativeFwcfgSetNumHarts(long handle, int numHarts);
+    private static native boolean nativeFwcfgPutFile(long handle, String name, byte[] data);
+    private static native void nativeFwcfgRemoveFile(long handle, String name);
+    private static native int nativeFwcfgSelector(long handle);
+    private static native void nativeFwcfgSetSelector(long handle, int selector);
+    private static native long nativeFwcfgDataOffset(long handle);
+    private static native void nativeFwcfgSetDataOffset(long handle, long offset);
+    private static native long nativeFwcfgDmaHigh(long handle);
+    private static native void nativeFwcfgSetDmaHigh(long handle, long high);
+    private static native long nativeUartCreate(long baseAddr);
+    private static native void nativeUartDestroy(long handle);
+    private static native long nativeUartRead(long handle, long offset, int width);
+    private static native void nativeUartWrite(long handle, long offset, int width, long value);
+    private static native void nativeUartReset(long handle);
+    private static native void nativeUartPushRxByte(long handle, int value);
+    private static native void nativeUartPushRxBytes(long handle, byte[] data, int off, int len);
+    private static native int nativeUartPollRx(long handle);
+    private static native byte[] nativeUartDrainTx(long handle);
+    private static native boolean nativeUartHostWrite(long handle, byte[] data, int off, int len);
+    private static native boolean nativeUartTakeQuery(long handle);
+    private static native long nativeUartStateVersion(long handle);
+    private static native int nativeUartTxCount(long handle);
+    private static native int nativeUartRxCount(long handle);
+    private static native int nativeUartAvailableRxSpace(long handle);
+    private static native boolean nativeUartFastTxSafe(long handle);
+    private static native boolean nativeUartIrqAsserted(long handle);
+    private static native boolean nativeUartRxIrqEnabled(long handle);
+    private static native int[] nativeUartStateRegs(long handle);
+    private static native byte[] nativeUartCopyRx(long handle);
+    private static native byte[] nativeUartCopyTx(long handle);
+    private static native boolean nativeUartImportState(long handle, int[] regs, byte[] rx, byte[] tx);
 }

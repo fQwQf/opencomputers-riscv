@@ -14,6 +14,7 @@ import com.ocriscv.cpu.RamMemory;
 import com.ocriscv.cpu.RiscVCpu;
 import com.ocriscv.cpu.TrapException;
 import com.ocriscv.platform.DeviceTreeBuilder;
+import com.ocriscv.platform.NativePlatformBridge;
 
 /**
  * Loads a RISC-V 64-bit Linux kernel ({@code Image}, {@code Image.gz}, {@code vmlinuz-*} including
@@ -358,109 +359,141 @@ public final class LinuxBootLoader {
             throw new IllegalArgumentException("Decompressed Linux kernel image is empty");
         }
 
-        ram.clear();
-
-        final long entryPc;
-        final long kernelEnd;
-
-        if (ElfLoader.isElf(kernel)) {
-            ElfLayout elfLayout = inspectElf64Layout(kernel, ramBase, ramEnd);
-            long rawEntry = ElfLoader.load(kernel, ram);
-            entryPc = resolveElfEntryPc(rawEntry, elfLayout, ramBase, ramEnd);
-            kernelEnd = elfLayout.highestEnd;
-        } else if (isLinuxImage(kernel)) {
-            long textOffset = readU64(kernel, IMAGE_TEXT_OFFSET_POS);
-            if (textOffset == 0L) {
-                textOffset = DEFAULT_TEXT_OFFSET;
-            }
-            if (textOffset < 0L || textOffset >= ramSize) {
-                throw new IllegalArgumentException(
-                    String.format("Linux Image text_offset 0x%x does not fit in RAM (%d bytes)", textOffset, ramSize));
-            }
-            long imageSize = readU64(kernel, IMAGE_SIZE_POS);
-            long footprint = (imageSize > (long) kernel.length) ? imageSize : (long) kernel.length;
-            long loadAddr = ramBase + textOffset;
-            if (footprint < 0L || footprint > ramEnd - loadAddr) {
-                throw new IllegalArgumentException(
-                    String.format(
-                        "Linux Image (offset=0x%x, size=%d bytes) exceeds available RAM (%d bytes)",
-                        textOffset,
-                        footprint,
-                        ramSize));
-            }
-            try {
-                ram.writeBytes(loadAddr, kernel);
-            } catch (TrapException e) {
-                throw new IllegalArgumentException("Failed to write Linux Image into RAM: " + e.getMessage(), e);
-            }
-            entryPc = loadAddr;
-            kernelEnd = loadAddr + footprint;
-        } else {
-            throw new IllegalArgumentException(
-                "Unsupported Linux kernel format: expected RISC-V Image, EFI zboot (zimg), gzipped Image, or ELF64 executable");
-        }
-
-        // Place FDT near the top of RAM (4 KiB aligned) and optional initrd right below FDT (4 KiB aligned).
         String bootargs = resolveBootargs(cfg);
         int blkCount = Math.max(0, cfg.virtioBlkCount);
         boolean hasInitrd = cfg.initrdImage != null && cfg.initrdImage.length > 0;
 
-        byte[] probeDtb = DeviceTreeBuilder.build(
-            ramBase,
-            ramSize,
-            hasInitrd ? ramBase : 0L,
-            hasInitrd ? ramBase + 1L : 0L,
-            bootargs,
-            blkCount,
-            cfg.virtioNetEnabled);
-        long dtbReserve = alignUp(probeDtb.length, PAGE_SIZE);
-        long dtbAddr = alignDown(ramEnd - dtbReserve, PAGE_SIZE);
-
+        long entryPc = 0L;
+        long kernelEnd = 0L;
+        long dtbAddr = 0L;
         long initrdStart = 0L;
         long initrdEnd = 0L;
-        if (hasInitrd) {
-            long initrdLen = cfg.initrdImage.length;
-            if (initrdLen > dtbAddr - ramBase) {
-                throw new IllegalArgumentException(
-                    String.format(
-                        "Insufficient RAM (%d bytes) for kernel, initrd (%d bytes), and FDT (%d bytes)",
-                        ramSize,
-                        initrdLen,
-                        probeDtb.length));
+        boolean loaded = false;
+
+        // Native-backed RAM routes kernel/initrd/FDT loading and Supervisor reset through the
+        // pure-C ocriscv_boot_linux_image() core; Java fallback remains for pure-Java mode.
+        long nativeHandle = ram.getNativeHandle();
+        if (nativeHandle != 0L && NativePlatformBridge.isAvailable()) {
+            DeviceTreeBuilder.Config fdtConfig = DeviceTreeBuilder
+                .buildLinuxBootConfig(ramBase, ramSize, bootargs, blkCount, cfg.virtioNetEnabled);
+            long[] nativeResult = NativePlatformBridge.bootLinux(
+                nativeHandle,
+                kernel,
+                cfg.initrdImage,
+                bootargs,
+                blkCount,
+                DeviceTreeBuilder.nativeFlags(fdtConfig),
+                fdtConfig.framebufferBase,
+                fdtConfig.framebufferWidth,
+                fdtConfig.framebufferHeight,
+                fdtConfig.numHarts,
+                fdtConfig.rngSeed);
+            if (nativeResult != null && nativeResult.length >= 5) {
+                entryPc = nativeResult[0];
+                dtbAddr = nativeResult[1];
+                initrdStart = nativeResult[2];
+                initrdEnd = nativeResult[3];
+                kernelEnd = nativeResult[4];
+                loaded = true;
             }
-            initrdStart = alignDown(dtbAddr - initrdLen, PAGE_SIZE);
-            initrdEnd = initrdStart + initrdLen;
-            if (initrdStart < kernelEnd) {
+        }
+
+        if (!loaded) {
+            ram.clear();
+
+            if (ElfLoader.isElf(kernel)) {
+                ElfLayout elfLayout = inspectElf64Layout(kernel, ramBase, ramEnd);
+                long rawEntry = ElfLoader.load(kernel, ram);
+                entryPc = resolveElfEntryPc(rawEntry, elfLayout, ramBase, ramEnd);
+                kernelEnd = elfLayout.highestEnd;
+            } else if (isLinuxImage(kernel)) {
+                long textOffset = readU64(kernel, IMAGE_TEXT_OFFSET_POS);
+                if (textOffset == 0L) {
+                    textOffset = DEFAULT_TEXT_OFFSET;
+                }
+                if (textOffset < 0L || textOffset >= ramSize) {
+                    throw new IllegalArgumentException(
+                        String.format("Linux Image text_offset 0x%x does not fit in RAM (%d bytes)", textOffset, ramSize));
+                }
+                long imageSize = readU64(kernel, IMAGE_SIZE_POS);
+                long footprint = (imageSize > (long) kernel.length) ? imageSize : (long) kernel.length;
+                long loadAddr = ramBase + textOffset;
+                if (footprint < 0L || footprint > ramEnd - loadAddr) {
+                    throw new IllegalArgumentException(
+                        String.format(
+                            "Linux Image (offset=0x%x, size=%d bytes) exceeds available RAM (%d bytes)",
+                            textOffset,
+                            footprint,
+                            ramSize));
+                }
+                try {
+                    ram.writeBytes(loadAddr, kernel);
+                } catch (TrapException e) {
+                    throw new IllegalArgumentException("Failed to write Linux Image into RAM: " + e.getMessage(), e);
+                }
+                entryPc = loadAddr;
+                kernelEnd = loadAddr + footprint;
+            } else {
+                throw new IllegalArgumentException(
+                    "Unsupported Linux kernel format: expected RISC-V Image, EFI zboot (zimg), gzipped Image, or ELF64 executable");
+            }
+
+            // Place FDT near the top of RAM (4 KiB aligned) and optional initrd right below FDT (4 KiB aligned).
+            byte[] probeDtb = DeviceTreeBuilder.build(
+                ramBase,
+                ramSize,
+                hasInitrd ? ramBase : 0L,
+                hasInitrd ? ramBase + 1L : 0L,
+                bootargs,
+                blkCount,
+                cfg.virtioNetEnabled);
+            long dtbReserve = alignUp(probeDtb.length, PAGE_SIZE);
+            dtbAddr = alignDown(ramEnd - dtbReserve, PAGE_SIZE);
+
+            if (hasInitrd) {
+                long initrdLen = cfg.initrdImage.length;
+                if (initrdLen > dtbAddr - ramBase) {
+                    throw new IllegalArgumentException(
+                        String.format(
+                            "Insufficient RAM (%d bytes) for kernel, initrd (%d bytes), and FDT (%d bytes)",
+                            ramSize,
+                            initrdLen,
+                            probeDtb.length));
+                }
+                initrdStart = alignDown(dtbAddr - initrdLen, PAGE_SIZE);
+                initrdEnd = initrdStart + initrdLen;
+                if (initrdStart < kernelEnd) {
+                    throw new IllegalArgumentException(
+                        String.format(
+                            "Insufficient RAM (%d bytes): initrd at 0x%016x overlaps kernel ending at 0x%016x",
+                            ramSize,
+                            initrdStart,
+                            kernelEnd));
+                }
+            } else if (dtbAddr < kernelEnd) {
                 throw new IllegalArgumentException(
                     String.format(
-                        "Insufficient RAM (%d bytes): initrd at 0x%016x overlaps kernel ending at 0x%016x",
+                        "Insufficient RAM (%d bytes): FDT at 0x%016x overlaps kernel ending at 0x%016x",
                         ramSize,
-                        initrdStart,
+                        dtbAddr,
                         kernelEnd));
             }
-        } else if (dtbAddr < kernelEnd) {
-            throw new IllegalArgumentException(
-                String.format(
-                    "Insufficient RAM (%d bytes): FDT at 0x%016x overlaps kernel ending at 0x%016x",
-                    ramSize,
-                    dtbAddr,
-                    kernelEnd));
-        }
 
-        byte[] dtb = DeviceTreeBuilder
-            .build(ramBase, ramSize, initrdStart, initrdEnd, bootargs, blkCount, cfg.virtioNetEnabled);
-        if ((long) dtb.length > ramEnd - dtbAddr) {
-            throw new IllegalArgumentException(
-                String.format("Generated FDT (%d bytes) exceeds reserved top-of-RAM space", dtb.length));
-        }
-
-        try {
-            if (hasInitrd) {
-                ram.writeBytes(initrdStart, cfg.initrdImage);
+            byte[] dtb = DeviceTreeBuilder
+                .build(ramBase, ramSize, initrdStart, initrdEnd, bootargs, blkCount, cfg.virtioNetEnabled);
+            if ((long) dtb.length > ramEnd - dtbAddr) {
+                throw new IllegalArgumentException(
+                    String.format("Generated FDT (%d bytes) exceeds reserved top-of-RAM space", dtb.length));
             }
-            ram.writeBytes(dtbAddr, dtb);
-        } catch (TrapException e) {
-            throw new IllegalArgumentException("Failed to write initrd/FDT into RAM: " + e.getMessage(), e);
+
+            try {
+                if (hasInitrd) {
+                    ram.writeBytes(initrdStart, cfg.initrdImage);
+                }
+                ram.writeBytes(dtbAddr, dtb);
+            } catch (TrapException e) {
+                throw new IllegalArgumentException("Failed to write initrd/FDT into RAM: " + e.getMessage(), e);
+            }
         }
 
         // Configure CPU state for RISC-V Supervisor-mode boot with Host SBI.

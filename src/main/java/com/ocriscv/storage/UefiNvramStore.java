@@ -17,6 +17,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -37,6 +38,7 @@ import net.minecraftforge.common.DimensionManager;
 
 import com.ocriscv.OcRiscVMod;
 import com.ocriscv.platform.Edk2FirmwareAssets;
+import com.ocriscv.platform.NativePlatformBridge;
 import com.ocriscv.platform.PFlashCfi01Device;
 
 /**
@@ -483,6 +485,22 @@ public final class UefiNvramStore {
     }
 
     private static byte[] encodeSparseSnapshot(SparseSnapshot snapshot) throws IOException {
+        if (NativePlatformBridge.isAvailable()) {
+            int literalBytes = snapshot.literalPages.size() * snapshot.pageSize;
+            byte[] literals = new byte[literalBytes];
+            int off = 0;
+            for (int i = 0; i < snapshot.literalPages.size(); i++) {
+                System.arraycopy(snapshot.literalPages.get(i), 0, literals, off, snapshot.pageSize);
+                off += snapshot.pageSize;
+            }
+            byte[] nativeEncoded = NativePlatformBridge.nvramEncodeSparse(
+                snapshot.flashSize,
+                snapshot.tagTable,
+                literals);
+            if (nativeEncoded != null) {
+                return nativeEncoded;
+            }
+        }
         ByteArrayOutputStream rawOut = new ByteArrayOutputStream(4096);
         CRC32 crc32 = new CRC32();
         CheckedOutputStream cos = new CheckedOutputStream(rawOut, crc32);
@@ -547,6 +565,17 @@ public final class UefiNvramStore {
         int minLen = MAGIC.length + 12 + TRAILER_BYTES;
         if (encoded.length < minLen || encoded.length > MAX_ENCODED_BYTES) {
             throw new IOException("Invalid UEFI NVRAM payload size: " + encoded.length);
+        }
+
+        if (NativePlatformBridge.isAvailable()) {
+            byte[] sparse = NativePlatformBridge.nvramDecodeSparse(
+                encoded,
+                targetFlash.getSizeBytes(),
+                requireFvhSignature);
+            if (sparse != null) {
+                applySparsePayload(sparse, targetFlash);
+                return;
+            }
         }
 
         // 1. Validate 16-byte trailer magic and extract expected CRC32
@@ -649,6 +678,40 @@ public final class UefiNvramStore {
             throw new IOException("Missing UEFI Firmware Volume signature '_FVH' at offset 0x28");
         }
 
+        targetFlash.loadSparsePages(newPages, newDefaultFill, true);
+    }
+
+    /** Applies a native packed sparse payload ({@code tagTable || literalPages}) atomically. */
+    private static void applySparsePayload(byte[] sparse, PFlashCfi01Device targetFlash) throws IOException {
+        int pageSize = PFlashCfi01Device.PAGE_SIZE;
+        int pageCount = targetFlash.getPageCount();
+        int tagLen = (pageCount + 3) >>> 2;
+        if (sparse.length < tagLen) {
+            throw new IOException("Native UEFI NVRAM sparse payload too short");
+        }
+        byte[][] newPages = new byte[pageCount][];
+        byte[] newDefaultFill = new byte[pageCount];
+        int pos = tagLen;
+        for (int p = 0; p < pageCount; p++) {
+            int tag = (sparse[p >>> 2] >>> ((p & 3) * 2)) & 0x03;
+            if (tag == TAG_ALL_ZERO) {
+                newDefaultFill[p] = (byte) 0x00;
+            } else if (tag == TAG_ALL_FF) {
+                newDefaultFill[p] = (byte) 0xFF;
+            } else if (tag == TAG_LITERAL) {
+                if (pos + pageSize > sparse.length) {
+                    throw new IOException("Native UEFI NVRAM sparse payload truncated at page " + p);
+                }
+                newPages[p] = Arrays.copyOfRange(sparse, pos, pos + pageSize);
+                newDefaultFill[p] = (byte) 0xFF;
+                pos += pageSize;
+            } else {
+                throw new IOException("Invalid tri-state page tag " + tag + " at page " + p);
+            }
+        }
+        if (pos != sparse.length) {
+            throw new IOException("Unexpected trailing bytes in native UEFI NVRAM sparse payload");
+        }
         targetFlash.loadSparsePages(newPages, newDefaultFill, true);
     }
 

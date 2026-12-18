@@ -58,6 +58,26 @@ public final class Uart16550Device implements MmioDevice {
     private static final String NBT_TX_DATA = "uartTxData";
 
     private final PlicDevice plic;
+    private final long nativeHandle = NativePlatformBridge.uartCreate(BASE_ADDR);
+
+    private boolean useNative() {
+        return nativeHandle != 0L;
+    }
+
+    private void syncIrqFromNative() {
+        if (useNative() && plic != null) {
+            plic.setIrqLevel(IRQ_NUM, NativePlatformBridge.uartIrqAsserted(nativeHandle));
+        }
+    }
+
+    private void drainNativeQueryEvent() {
+        if (useNative() && NativePlatformBridge.uartTakeQuery(nativeHandle)) {
+            Runnable listener = this.txQueryListener;
+            if (listener != null) {
+                listener.run();
+            }
+        }
+    }
 
     private final byte[] rxBuf = new byte[RX_BUFFER_SIZE];
     private int rxHead;
@@ -102,6 +122,9 @@ public final class Uart16550Device implements MmioDevice {
     }
 
     public synchronized boolean isRxIrqEnabled() {
+        if (useNative()) {
+            return NativePlatformBridge.uartRxIrqEnabled(nativeHandle);
+        }
         return (ier & IER_RX_AVAILABLE) != 0;
     }
 
@@ -125,6 +148,9 @@ public final class Uart16550Device implements MmioDevice {
     }
 
     public synchronized boolean isIrqAsserted() {
+        if (useNative()) {
+            return NativePlatformBridge.uartIrqAsserted(nativeHandle);
+        }
         boolean rxPending = (ier & IER_RX_AVAILABLE) != 0 && rxCount > 0;
         boolean txPending = (ier & IER_THR_EMPTY) != 0 && txIrqPending;
         return rxPending || txPending;
@@ -260,12 +286,22 @@ public final class Uart16550Device implements MmioDevice {
     }
 
     public synchronized void pushRxByte(int b) {
+        if (useNative()) {
+            NativePlatformBridge.uartPushRxByte(nativeHandle, b);
+            syncIrqFromNative();
+            return;
+        }
         enqueueRxLocked(b);
         updateIrq();
     }
 
     public synchronized void pushRxBytes(byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
+            return;
+        }
+        if (useNative()) {
+            NativePlatformBridge.uartPushRxBytes(nativeHandle, bytes, 0, bytes.length);
+            syncIrqFromNative();
             return;
         }
         for (int i = 0; i < bytes.length; i++) {
@@ -275,11 +311,11 @@ public final class Uart16550Device implements MmioDevice {
     }
 
     public synchronized boolean hasTxData() {
-        return txCount > 0;
+        return useNative() ? NativePlatformBridge.uartTxCount(nativeHandle) > 0 : txCount > 0;
     }
 
     public synchronized boolean hasRxData() {
-        return rxCount > 0;
+        return useNative() ? NativePlatformBridge.uartRxCount(nativeHandle) > 0 : rxCount > 0;
     }
 
     /**
@@ -287,7 +323,7 @@ public final class Uart16550Device implements MmioDevice {
      * the native execution loop can cheaply detect when its fast-UART shadow needs refreshing.
      */
     public long getStateVersion() {
-        return stateVersion;
+        return useNative() ? NativePlatformBridge.uartStateVersion(nativeHandle) : stateVersion;
     }
 
     /**
@@ -295,18 +331,30 @@ public final class Uart16550Device implements MmioDevice {
      * divisor latch disabled, loopback off, and THR-empty interrupts disabled.
      */
     public synchronized boolean isFastTxSafe() {
+        if (useNative()) {
+            return NativePlatformBridge.uartFastTxSafe(nativeHandle);
+        }
         return (lcr & LCR_DLAB) == 0 && (mcr & MCR_LOOP) == 0 && (ier & IER_THR_EMPTY) == 0;
     }
 
     public synchronized int getTxCount() {
+        if (useNative()) {
+            return NativePlatformBridge.uartTxCount(nativeHandle);
+        }
         return txCount;
     }
 
     public synchronized int getRxCount() {
+        if (useNative()) {
+            return NativePlatformBridge.uartRxCount(nativeHandle);
+        }
         return rxCount;
     }
 
     public synchronized int getAvailableRxSpace() {
+        if (useNative()) {
+            return NativePlatformBridge.uartAvailableRxSpace(nativeHandle);
+        }
         return RX_BUFFER_SIZE - rxCount;
     }
 
@@ -320,6 +368,30 @@ public final class Uart16550Device implements MmioDevice {
      *         {@code prefix + suffix} could not fit in the remaining RX capacity
      */
     public synchronized boolean pushFramedRxBytes(byte[] prefix, byte[] payload, byte[] suffix) {
+        if (useNative()) {
+            int preLenN = prefix != null ? prefix.length : 0;
+            int sufLenN = suffix != null ? suffix.length : 0;
+            int availN = NativePlatformBridge.uartAvailableRxSpace(nativeHandle);
+            if (availN < preLenN + sufLenN) {
+                return false;
+            }
+            int payLenN = 0;
+            if (payload != null && payload.length > 0) {
+                int maxPayN = Math.min(payload.length, availN - preLenN - sufLenN);
+                payLenN = truncateUtf8Boundary(payload, maxPayN);
+            }
+            if (preLenN > 0) {
+                NativePlatformBridge.uartPushRxBytes(nativeHandle, prefix, 0, preLenN);
+            }
+            if (payLenN > 0) {
+                NativePlatformBridge.uartPushRxBytes(nativeHandle, payload, 0, payLenN);
+            }
+            if (sufLenN > 0) {
+                NativePlatformBridge.uartPushRxBytes(nativeHandle, suffix, 0, sufLenN);
+            }
+            syncIrqFromNative();
+            return true;
+        }
         int preLen = (prefix != null) ? prefix.length : 0;
         int sufLen = (suffix != null) ? suffix.length : 0;
         int avail = RX_BUFFER_SIZE - rxCount;
@@ -363,6 +435,9 @@ public final class Uart16550Device implements MmioDevice {
     }
 
     public synchronized byte[] drainTxBytes() {
+        if (useNative()) {
+            return NativePlatformBridge.uartDrainTx(nativeHandle);
+        }
         if (txCount == 0) {
             return new byte[0];
         }
@@ -387,6 +462,12 @@ public final class Uart16550Device implements MmioDevice {
      * Direct TX output hook for Host SBI console calls.
      */
     public void writeTxByte(int b) {
+        if (useNative()) {
+            byte[] one = new byte[] { (byte) b };
+            NativePlatformBridge.uartHostWrite(nativeHandle, one, 0, 1);
+            drainNativeQueryEvent();
+            return;
+        }
         boolean queryTriggered;
         synchronized (this) {
             queryTriggered = enqueueTxLocked(b & 0xFF);
@@ -397,6 +478,11 @@ public final class Uart16550Device implements MmioDevice {
     /** Bulk TX append used by the native fast-UART drain path. */
     public void writeTxBytes(byte[] data, int off, int len) {
         if (data == null || len <= 0) {
+            return;
+        }
+        if (useNative()) {
+            NativePlatformBridge.uartHostWrite(nativeHandle, data, off, len);
+            drainNativeQueryEvent();
             return;
         }
         boolean queryTriggered = false;
@@ -415,6 +501,11 @@ public final class Uart16550Device implements MmioDevice {
      * Direct RX input hook for Host SBI console getchar calls. Returns {@code 0..255} or {@code -1}.
      */
     public synchronized int pollRxByte() {
+        if (useNative()) {
+            int val = NativePlatformBridge.uartPollRx(nativeHandle);
+            syncIrqFromNative();
+            return val;
+        }
         int val = dequeueRxLocked();
         updateIrq();
         return val;
@@ -422,6 +513,11 @@ public final class Uart16550Device implements MmioDevice {
 
     @Override
     public synchronized int read8(long offset) {
+        if (useNative()) {
+            long v = NativePlatformBridge.uartRead(nativeHandle, offset, 1);
+            syncIrqFromNative();
+            return (int) (v & 0xFFL);
+        }
         if (offset < 0L || offset > 7L) {
             return 0;
         }
@@ -488,6 +584,12 @@ public final class Uart16550Device implements MmioDevice {
 
     @Override
     public void write8(long offset, int value) {
+        if (useNative()) {
+            NativePlatformBridge.uartWrite(nativeHandle, offset, 1, value & 0xFFL);
+            drainNativeQueryEvent();
+            syncIrqFromNative();
+            return;
+        }
         boolean queryTriggered = false;
         synchronized (this) {
             if (offset < 0L || offset > 7L) {
@@ -573,6 +675,11 @@ public final class Uart16550Device implements MmioDevice {
 
     @Override
     public synchronized void reset() {
+        if (useNative()) {
+            NativePlatformBridge.uartReset(nativeHandle);
+            syncIrqFromNative();
+            return;
+        }
         rxHead = 0;
         rxTail = 0;
         rxCount = 0;
@@ -603,6 +710,24 @@ public final class Uart16550Device implements MmioDevice {
 
     @Override
     public synchronized void save(NBTTagCompound nbt) {
+        if (useNative()) {
+            int[] regs = NativePlatformBridge.uartStateRegs(nativeHandle);
+            byte[] rx = NativePlatformBridge.uartCopyRx(nativeHandle);
+            byte[] tx = NativePlatformBridge.uartCopyTx(nativeHandle);
+            if (regs != null && regs.length >= 8) {
+                nbt.setInteger(NBT_IER, regs[0]);
+                nbt.setInteger(NBT_LCR, regs[1]);
+                nbt.setInteger(NBT_MCR, regs[2]);
+                nbt.setInteger(NBT_SCR, regs[3]);
+                nbt.setInteger(NBT_DLL, regs[4]);
+                nbt.setInteger(NBT_DLM, regs[5]);
+                nbt.setBoolean(NBT_FIFO, regs[6] != 0);
+                nbt.setBoolean(NBT_TX_IRQ, regs[7] != 0);
+                nbt.setByteArray(NBT_RX_DATA, rx != null ? rx : new byte[0]);
+                nbt.setByteArray(NBT_TX_DATA, tx != null ? tx : new byte[0]);
+                return;
+            }
+        }
         nbt.setInteger(NBT_IER, ier);
         nbt.setInteger(NBT_LCR, lcr);
         nbt.setInteger(NBT_MCR, mcr);
@@ -617,6 +742,23 @@ public final class Uart16550Device implements MmioDevice {
 
     @Override
     public synchronized void load(NBTTagCompound nbt) {
+        if (useNative()) {
+            int[] regs = new int[8];
+            regs[0] = nbt.getInteger(NBT_IER) & 0x0F;
+            regs[1] = nbt.hasKey(NBT_LCR) ? (nbt.getInteger(NBT_LCR) & 0xFF) : 0x03;
+            regs[2] = nbt.getInteger(NBT_MCR) & 0x1F;
+            regs[3] = nbt.getInteger(NBT_SCR) & 0xFF;
+            regs[4] = nbt.hasKey(NBT_DLL) ? (nbt.getInteger(NBT_DLL) & 0xFF) : 1;
+            regs[5] = nbt.getInteger(NBT_DLM) & 0xFF;
+            regs[6] = nbt.getBoolean(NBT_FIFO) ? 1 : 0;
+            regs[7] = nbt.getBoolean(NBT_TX_IRQ) ? 1 : 0;
+            byte[] savedRx = nbt.getByteArray(NBT_RX_DATA);
+            byte[] savedTx = nbt.getByteArray(NBT_TX_DATA);
+            NativePlatformBridge.uartImportState(nativeHandle, regs, savedRx != null ? savedRx : new byte[0],
+                savedTx != null ? savedTx : new byte[0]);
+            syncIrqFromNative();
+            return;
+        }
         reset();
         ier = nbt.getInteger(NBT_IER) & 0x0F;
         lcr = nbt.hasKey(NBT_LCR) ? (nbt.getInteger(NBT_LCR) & 0xFF) : 0x03;

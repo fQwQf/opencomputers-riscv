@@ -108,6 +108,7 @@ public final class BochsDisplayPciDevice extends PciDevice {
     }
 
     private final FramebufferDevice framebuffer;
+    private final long nativeHandle;
     private final byte[] edid = new byte[EDID_SIZE];
     private volatile ModeListener modeListener;
 
@@ -145,6 +146,9 @@ public final class BochsDisplayPciDevice extends PciDevice {
         defineMemoryBar32(BAR_VRAM, VRAM_BAR_SIZE);
         defineMemoryBar32(BAR_MMIO, MMIO_BAR_SIZE);
         freezeResetImage();
+        this.nativeHandle = NativePlatformBridge.isAvailable()
+            ? NativePlatformBridge.bochsCreate(preferredWidth, preferredHeight)
+            : 0L;
         setPreferredResolution(preferredWidth, preferredHeight);
         resetRegistersOnly();
     }
@@ -158,7 +162,12 @@ public final class BochsDisplayPciDevice extends PciDevice {
     }
 
     public synchronized void setOsModeSet(boolean osModeSet) {
-        this.osModeSet = osModeSet;
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.bochsSetOsModeSet(nativeHandle, osModeSet);
+            syncFieldsFromNativeLocked();
+        } else {
+            this.osModeSet = osModeSet;
+        }
     }
 
     public synchronized boolean isOsModeSet() {
@@ -192,6 +201,11 @@ public final class BochsDisplayPciDevice extends PciDevice {
 
     /** Updates the preferred resolution advertised in the 128-byte EDID block at {@code BAR2+0x000}. */
     public synchronized void setPreferredResolution(int width, int height) {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.bochsSetPreferredResolution(nativeHandle, width, height);
+            syncFieldsFromNativeLocked();
+            return;
+        }
         int w = clamp(width, 640, MAX_XRES);
         int h = clamp(height, 480, MAX_YRES);
         if ((long) w * (long) h * 4L > VRAM_BAR_SIZE) {
@@ -204,10 +218,58 @@ public final class BochsDisplayPciDevice extends PciDevice {
     }
 
     public synchronized byte[] copyEdid() {
+        if (nativeHandle != 0L) {
+            byte[] nativeEdid = NativePlatformBridge.bochsCopyEdid(nativeHandle);
+            if (nativeEdid != null && nativeEdid.length == EDID_SIZE) {
+                return nativeEdid;
+            }
+        }
         return edid.clone();
     }
 
+    private void syncFieldsFromNativeLocked() {
+        if (nativeHandle == 0L) {
+            return;
+        }
+        long[] st = NativePlatformBridge.bochsGetState(nativeHandle);
+        if (st == null || st.length < 16) {
+            return;
+        }
+        this.preferredWidth = (int) st[0];
+        this.preferredHeight = (int) st[1];
+        this.vbeId = (int) st[2];
+        this.vbeXres = (int) st[3];
+        this.vbeYres = (int) st[4];
+        this.vbeBpp = (int) st[5];
+        this.vbeEnable = (int) st[6];
+        this.vbeBank = (int) st[7];
+        this.vbeVirtWidth = (int) st[8];
+        this.vbeVirtHeight = (int) st[9];
+        this.vbeXOffset = (int) st[10];
+        this.vbeYOffset = (int) st[11];
+        this.vgaUnblanked = st[12] != 0L;
+        this.qextEndian = (int) st[13];
+        this.modeSetCount = (int) st[14];
+        this.osModeSet = st[15] != 0L;
+    }
+
+    private void pushStateToNativeLocked() {
+        if (nativeHandle == 0L) {
+            return;
+        }
+        long[] st = new long[] { preferredWidth, preferredHeight, vbeId, vbeXres, vbeYres, vbeBpp,
+            vbeEnable, vbeBank, vbeVirtWidth, vbeVirtHeight, vbeXOffset, vbeYOffset, vgaUnblanked ? 1L : 0L,
+            qextEndian, modeSetCount, osModeSet ? 1L : 0L };
+        NativePlatformBridge.bochsSetState(nativeHandle, st);
+        syncFieldsFromNativeLocked();
+    }
+
     private void resetRegistersOnly() {
+        if (nativeHandle != 0L) {
+            NativePlatformBridge.bochsReset(nativeHandle);
+            syncFieldsFromNativeLocked();
+            return;
+        }
         this.vbeId = VBE_DISPI_ID5;
         this.vbeXres = this.preferredWidth;
         this.vbeYres = this.preferredHeight;
@@ -310,6 +372,9 @@ public final class BochsDisplayPciDevice extends PciDevice {
             return 0L;
         }
         int off = (int) offset;
+        if (nativeHandle != 0L) {
+            return NativePlatformBridge.bochsMmioRead(nativeHandle, offset, width);
+        }
         // 1. EDID 1.4 block (+0x000..+0x07F)
         if (off < EDID_SIZE) {
             long v = 0L;
@@ -357,6 +422,43 @@ public final class BochsDisplayPciDevice extends PciDevice {
         int notifyW = 0;
         int notifyH = 0;
         int notifyBpp = 0;
+        if (nativeHandle != 0L) {
+            synchronized (this) {
+                if (offset < 0L || offset + width > MMIO_BAR_SIZE) {
+                    return;
+                }
+                int beforeModeSetCount = modeSetCount;
+                boolean wroteEnable = false;
+                int enableValue = 0;
+                int off = (int) offset;
+                if (off >= MMIO_DISPI_OFFSET && off < MMIO_DISPI_END) {
+                    int count = Math.max(1, width >>> 1);
+                    for (int i = 0; i < count; i++) {
+                        int rel = (off + i * 2) - MMIO_DISPI_OFFSET;
+                        int idx = rel >>> 1;
+                        if (idx == VBE_DISPI_INDEX_ENABLE) {
+                            wroteEnable = true;
+                            enableValue = (int) ((value >>> (i * 16)) & 0xFFFFL);
+                        }
+                    }
+                }
+                NativePlatformBridge.bochsMmioWrite(nativeHandle, offset, width, value);
+                syncFieldsFromNativeLocked();
+                if (modeSetCount > beforeModeSetCount) {
+                    boolean clearMem = !wroteEnable || (enableValue & VBE_DISPI_NOCLEARMEM) == 0;
+                    syncNativeVramMappingLocked();
+                    framebuffer.configure(vbeXres, vbeYres, clearMem);
+                    listenerToNotify = this.modeListener;
+                    notifyW = this.vbeXres;
+                    notifyH = this.vbeYres;
+                    notifyBpp = this.vbeBpp;
+                }
+            }
+            if (listenerToNotify != null) {
+                listenerToNotify.onModeEnabled(notifyW, notifyH, notifyBpp);
+            }
+            return;
+        }
         synchronized (this) {
             if (offset < 0L || offset + width > MMIO_BAR_SIZE) {
                 return;
@@ -514,6 +616,7 @@ public final class BochsDisplayPciDevice extends PciDevice {
     }
 
     public synchronized void saveState(NBTTagCompound nbt) {
+        syncFieldsFromNativeLocked();
         nbt.setInteger(NBT_ID, vbeId);
         nbt.setInteger(NBT_XRES, vbeXres);
         nbt.setInteger(NBT_YRES, vbeYres);
@@ -561,6 +664,9 @@ public final class BochsDisplayPciDevice extends PciDevice {
         qextEndian = nbt.hasKey(NBT_ENDIAN) ? nbt.getInteger(NBT_ENDIAN) : QEXT_ENDIAN_LITTLE;
         modeSetCount = Math.max(0, nbt.getInteger(NBT_MODE_SETS));
         osModeSet = nbt.getBoolean(NBT_OS_MODE_SET);
+        if (nativeHandle != 0L) {
+            pushStateToNativeLocked();
+        }
         syncNativeVramMappingLocked();
     }
 

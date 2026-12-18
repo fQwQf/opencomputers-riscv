@@ -110,6 +110,8 @@ public final class DeviceTreeBuilder {
         public boolean pciEcamEnabled;
         /** Number of symmetric RV64GCV harts ({@code 1..8}) advertised in {@code /cpus}, CLINT, and PLIC. */
         public int numHarts = 1;
+        /** Optional 64-byte {@code /chosen/rng-seed}; generated when null. */
+        public byte[] rngSeed;
 
         public Config(long ramBase, long ramSize) {
             this.ramBase = ramBase;
@@ -628,10 +630,38 @@ public final class DeviceTreeBuilder {
         return buildJava(config);
     }
 
-    private static byte[] buildNative(Config config) {
-        if (!NativeLoader.isAvailable()) {
-            return null;
+    /**
+     * Returns the legacy direct-boot thread-default configuration matching the overload of
+     * {@link #build(long, long, long, long, String, int, boolean)} used by Linux boot.
+     */
+    public static Config buildLinuxBootConfig(long ramBase, long ramSize, String bootargs, int virtioBlkCount,
+        boolean virtioNetEnabled) {
+        Config config = new Config(ramBase, ramSize);
+        config.bootargs = bootargs;
+        config.virtioBlkCount = virtioBlkCount;
+        config.virtioNetEnabled = virtioNetEnabled || isThreadDefaultVirtioNet();
+        config.virtioConsoleEnabled = Boolean.TRUE.equals(THREAD_DEFAULT_VIRTIO_CONSOLE.get());
+        DisplayConfig disp = THREAD_DEFAULT_DISPLAY.get();
+        if (disp != null) {
+            config.framebufferBase = disp.framebufferBase;
+            config.framebufferWidth = disp.framebufferWidth;
+            config.framebufferHeight = disp.framebufferHeight;
+            config.virtioInputEnabled = disp.virtioInputEnabled;
+            config.virtioGpuEnabled = disp.virtioGpuEnabled;
         }
+        config.gfxAccelEnabled = isThreadDefaultGfxAccel();
+        config.ocBridgeEnabled = isThreadDefaultOcBridge();
+        config.virtioScsiEnabled = isThreadDefaultVirtioScsi();
+        config.virtioSoundEnabled = isThreadDefaultVirtioSound();
+        config.isaSb16Enabled = isThreadDefaultIsaSb16();
+        config.numHarts = getThreadDefaultNumHarts();
+        config.rngSeed = new byte[RNG_SEED_BYTES];
+        RNG.nextBytes(config.rngSeed);
+        return config;
+    }
+
+    /** Maps a structured FDT configuration to the pure-C {@code OCRISCV_FDT_*} flag mask. */
+    public static int nativeFlags(Config config) {
         int flags = 0;
         if (config.virtioNetEnabled) flags |= FDT_F_VIRTIO_NET;
         if (config.virtioConsoleEnabled) flags |= FDT_F_VIRTIO_CONSOLE;
@@ -647,8 +677,19 @@ public final class DeviceTreeBuilder {
         if (config.fwCfgEnabled) flags |= FDT_F_FW_CFG;
         if (config.goldfishRtcEnabled) flags |= FDT_F_GOLDFISH_RTC;
         if (config.pciEcamEnabled) flags |= FDT_F_PCI_ECAM;
-        byte[] seed = new byte[RNG_SEED_BYTES];
-        RNG.nextBytes(seed);
+        return flags;
+    }
+
+    private static byte[] buildNative(Config config) {
+        if (!NativeLoader.isAvailable()) {
+            return null;
+        }
+        int flags = nativeFlags(config);
+        byte[] seed = config.rngSeed;
+        if (seed == null || seed.length < RNG_SEED_BYTES) {
+            seed = new byte[RNG_SEED_BYTES];
+            RNG.nextBytes(seed);
+        }
         try {
             return NativeCpuBridge.buildFdt(
                 config.ramBase, config.ramSize, config.initrdStart, config.initrdEnd,

@@ -226,5 +226,5 @@ make -C native test-jit
 
 - **OpenComputers RISC-V** 基于 **MIT 许可证**开源 —— 详见 [LICENSE](LICENSE)。
 - **TianoCore EDK II (`RISCV_VIRT`) 固件**：位于 `src/main/resources/assets/ocriscv/roms/edk2/` 的预编译 `RISCV_VIRT_CODE.fd.gz` 与 `RISCV_VIRT_VARS.fd.gz` 基于 **BSD-2-Clause-Patent** 许可证分发（详见 [`src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt`](src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt)）。
-- **纯 C 平台核心与独立客户端**：`native/src/ocriscv_*.c` 以不依赖 Minecraft/JVM 的纯 C 接口实现平台设备与宿主服务（磁盘镜像格式、UEFI/FAT/PE 辅助、NVRAM 快照、用户态网络栈、终端、光盘归档、音频、USB/xHCI、PCIe 等）；`native/build/ocriscv-cli` 可直接调用同一接口独立运行，Java 侧在原生库可用时通过 JNI 桥接共享编解码、磁盘镜像与 Syscon 等核心逻辑。
+- **纯 C 平台核心与独立客户端**：`native/src/ocriscv_*.c` 以不依赖 Minecraft/JVM 的纯 C 接口实现平台设备与宿主服务（磁盘镜像格式、UEFI/FAT/PE 辅助、Linux Image/ELF/initrd/FDT 引导、NVRAM 快照、DEFLATE/zlib、用户态网络栈、终端、光盘归档、音频、USB/xHCI、PCIe 等）；`native/build/ocriscv-cli` 可直接调用同一接口独立运行，Java 侧在原生库可用时通过 JNI 桥接共享编解码、磁盘镜像、Syscon、引导、NVRAM 与设备等核心逻辑。
 - **原生音视频编解码器**：内置 RFC 6716 Opus（`native/src/ocriscv_opus.c`）与 H.264 Constrained Baseline（`native/src/ocriscv_h264.c`）编解码器均为零外部库依赖的洁净室纯 C11 实现。

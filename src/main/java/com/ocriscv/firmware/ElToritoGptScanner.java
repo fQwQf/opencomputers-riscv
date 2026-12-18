@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import com.ocriscv.platform.NativePlatformBridge;
 import com.ocriscv.platform.VirtioBlockDevice;
 
 /**
@@ -175,6 +176,16 @@ public final class ElToritoGptScanner {
         }
 
         long totalBytes = backend.getSizeBytes();
+        if (NativePlatformBridge.isAvailable()) {
+            String[] lines = NativePlatformBridge
+                .firmwareScanBackend(backend, totalBytes, backend.isReadOnly());
+            if (lines != null && lines.length >= 1) {
+                ScanResult nativeResult = parseNativeScan(lines);
+                if (nativeResult != null) {
+                    return nativeResult;
+                }
+            }
+        }
         List<PartitionInfo> partitions = new ArrayList<PartitionInfo>();
         boolean hasIso9660 = false;
         boolean hasGpt = false;
@@ -324,6 +335,75 @@ public final class ElToritoGptScanner {
 
         PartitionInfo preferredEsp = (elToritoEsp != null) ? elToritoEsp : (gptEsp != null ? gptEsp : mbrEsp);
         return new ScanResult(hasIso9660, hasGpt, hasMbr, partitions, elToritoEsp, preferredEsp);
+    }
+
+    private static ScanResult parseNativeScan(String[] lines) {
+        try {
+            String[] h = lines[0].split("\\|", -1);
+            if (h.length < 9 || !"F".equals(h[0])) {
+                return null;
+            }
+            boolean hasIso = "1".equals(h[1]);
+            boolean hasGpt = "1".equals(h[2]);
+            boolean hasMbr = "1".equals(h[3]);
+            int elIdx = Integer.parseInt(h[4]);
+            int gptIdx = Integer.parseInt(h[5]);
+            int mbrIdx = Integer.parseInt(h[6]);
+            int prefIdx = Integer.parseInt(h[7]);
+            List<PartitionInfo> all = new ArrayList<PartitionInfo>(Math.max(0, lines.length - 1));
+            for (int i = 1; i < lines.length; i++) {
+                String[] f = lines[i].split("\\|", -1);
+                if (f.length < 10) {
+                    return null;
+                }
+                int number = Integer.parseInt(f[0]);
+                int schemeCode = Integer.parseInt(f[1]);
+                PartitionScheme scheme = schemeCode == 0 ? PartitionScheme.EL_TORITO
+                    : (schemeCode == 1 ? PartitionScheme.GPT : PartitionScheme.MBR);
+                long startLba = Long.parseLong(f[2]);
+                long lbaCount = Long.parseLong(f[3]);
+                int lbaSize = Integer.parseInt(f[4]);
+                long byteOffset = Long.parseLong(f[5]);
+                long byteLength = Long.parseLong(f[6]);
+                boolean esp = "1".equals(f[7]);
+                byte[] guid = null;
+                if (scheme == PartitionScheme.GPT) {
+                    if (f[8].length() != 32) {
+                        return null;
+                    }
+                    guid = new byte[16];
+                    for (int k = 0; k < 16; k++) {
+                        guid[k] = (byte) Integer.parseInt(f[8].substring(k * 2, k * 2 + 2), 16);
+                    }
+                }
+                int mbrSig = Integer.parseInt(f[9]);
+                all.add(new PartitionInfo(number, scheme, startLba, lbaCount, lbaSize, byteOffset, byteLength, esp,
+                    guid, mbrSig));
+            }
+            List<PartitionInfo> partitions = new ArrayList<PartitionInfo>(all.size());
+            for (int i = 0; i < all.size(); i++) {
+                PartitionInfo p = all.get(i);
+                if (p.scheme == PartitionScheme.EL_TORITO) {
+                    boolean duplicate = false;
+                    for (int j = 0; j < partitions.size(); j++) {
+                        PartitionInfo q = partitions.get(j);
+                        if (q.byteOffset == p.byteOffset && q.byteLength == p.byteLength) {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (duplicate) {
+                        continue;
+                    }
+                }
+                partitions.add(p);
+            }
+            PartitionInfo elToritoEsp = (elIdx >= 0 && elIdx < all.size()) ? all.get(elIdx) : null;
+            PartitionInfo preferredEsp = (prefIdx >= 0 && prefIdx < all.size()) ? all.get(prefIdx) : null;
+            return new ScanResult(hasIso, hasGpt, hasMbr, partitions, elToritoEsp, preferredEsp);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private static PartitionInfo parseElToritoCatalog(VirtioBlockDevice.BlockBackend backend, long catalogLba,
