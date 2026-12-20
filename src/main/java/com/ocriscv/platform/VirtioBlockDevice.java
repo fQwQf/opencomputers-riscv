@@ -7,9 +7,9 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.lang.invoke.VarHandle;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import net.minecraft.nbt.NBTTagCompound;
 
@@ -98,6 +98,7 @@ public final class VirtioBlockDevice implements MmioDevice {
     private static final int DMA_CHUNK_SIZE = 64 * 1024;
     private static final int MAX_REUSABLE_DMA_BYTES = DMA_CHUNK_SIZE;
     private static final int ASYNC_FLUSH_SENTINEL = Integer.MIN_VALUE;
+    private static final AtomicInteger RING_PUBLISH_FENCE = new AtomicInteger();
     private static final ExecutorService ASYNC_FLUSH_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ocriscv-vblk-flush");
         t.setDaemon(true);
@@ -791,7 +792,7 @@ public final class VirtioBlockDevice implements MmioDevice {
                                 lastUsedIdx = (lastUsedIdx + 1) & 0xFFFF;
                                 ramRef.write16(queueUsed + 2L, lastUsedIdx);
                                 completedRequests++;
-                                VarHandle.fullFence();
+                                RING_PUBLISH_FENCE.incrementAndGet();
                                 interruptStatus |= 1;
                                 updateIrq();
                             } catch (TrapException ignored) {
