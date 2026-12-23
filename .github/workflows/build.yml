@@ -46,11 +46,12 @@ jobs:
           distribution: temurin
           java-version: 25
 
-      - name: Rebuild native library and compare JIT with the C interpreter
+      - name: Rebuild mod JNI bridge against AeroVM and compare pure-C JIT parity
         run: |
           set -euo pipefail
           test "$(uname -m)" = "${{ matrix.arch }}"
-          make -C native -B linux test-jit JAVA_HOME_LINUX="$JAVA_HOME"
+          make -C native -B test-jit
+          make -C jni-bridge -B linux JAVA_HOME_LINUX="$JAVA_HOME"
 
       - name: Verify Linux architecture and JNI exports
         run: |
@@ -63,8 +64,8 @@ jobs:
           COUNT=$(nm -D --defined-only "$SO" | grep -c ' T Java_')
           echo "Exported Linux JNI symbols: $COUNT"
           nm -D --defined-only "$SO" | awk '$2 == "T" && $3 ~ /^Java_/ {print $3}' | LC_ALL=C sort
-          if [ "$COUNT" -lt 93 ]; then
-            echo "ERROR: Expected at least 93 exported Java_* symbols in $SO, found $COUNT" >&2
+          if [ "$COUNT" -ne 275 ]; then
+            echo "ERROR: Expected 275 exported Java_* symbols in $SO, found $COUNT" >&2
             exit 1
           fi
 
@@ -137,36 +138,33 @@ jobs:
             fi
           done
 
-          if [ -n "$MAKE_BIN" ]; then
-            echo "Using MAKE_BIN=$MAKE_BIN"
-            "$MAKE_BIN" -C native -B windows \
-              SHELL="$(command -v bash)" \
-              WIN_GCC="$WIN_GCC" \
-              JAVA_HOME_WIN="$JAVA_HOME_WIN"
-          else
-            mkdir -p "$(dirname "$DLL")"
-            WIN_SRCS=(
-              native/src/ocriscv_native.c
-              native/src/ocriscv_jit.c
-              native/src/sbi/*.c
-              native/src/bus/*.c
-              native/src/boards/*.c
-              native/src/devices/virtio/*.c
-              native/src/devices/pci/*.c
-              native/src/devices/soc/*.c
-              native/src/devices/oc/*.c
-              native/src/backends/*.c
-            )
-            "$WIN_GCC" -O3 -fomit-frame-pointer -fno-math-errno -march=x86-64 -std=c11 -Wall -Wextra \
-              -shared -static -static-libgcc -Wl,--kill-at \
-              -Inative/include -Inative/src -Inative/src/core -Inative/src/sbi -Inative/src/bus -Inative/src/boards \
-              -Inative/src/devices/virtio -Inative/src/devices/pci -Inative/src/devices/soc \
-              -Inative/src/devices/oc -Inative/src/backends \
-              -I"$JAVA_HOME_WIN/include" \
-              -I"$JAVA_HOME_WIN/include/win32" \
-              "${WIN_SRCS[@]}" \
-              -lws2_32 -lm -o "$DLL"
+          if [ -z "$MAKE_BIN" ]; then
+            echo "ERROR: GNU make not found" >&2
+            exit 1
           fi
+          echo "Using MAKE_BIN=$MAKE_BIN"
+
+          WIN_AR=""
+          for candidate in \
+            "$(command -v x86_64-w64-mingw32-ar 2>/dev/null || true)" \
+            "$(dirname "$WIN_GCC")/ar.exe" \
+            "$(dirname "$WIN_GCC")/ar" \
+            "$(command -v ar 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              WIN_AR="$candidate"
+              break
+            fi
+          done
+          if [ -z "$WIN_AR" ]; then
+            echo "ERROR: No archiver found for MinGW build" >&2
+            exit 1
+          fi
+          echo "Using WIN_AR=$WIN_AR"
+
+          "$MAKE_BIN" -C jni-bridge -B windows \
+            WIN_GCC="$WIN_GCC" \
+            WIN_AR="$WIN_AR" \
+            JAVA_HOME_LINUX="$JAVA_HOME_WIN"
 
           echo "WIN_GCC=$WIN_GCC" >> "$GITHUB_ENV"
 
@@ -196,8 +194,8 @@ jobs:
           COUNT=$(printf '%s\n' "$SYMS" | grep -c '^Java_')
           echo "Exported Windows JNI symbols: $COUNT"
           printf '%s\n' "$SYMS"
-          if [ "$COUNT" -lt 93 ]; then
-            echo "ERROR: Expected at least 93 exported Java_* symbols in $DLL, found $COUNT" >&2
+          if [ "$COUNT" -ne 275 ]; then
+            echo "ERROR: Expected 275 exported Java_* symbols in $DLL, found $COUNT" >&2
             exit 1
           fi
 
@@ -265,7 +263,7 @@ jobs:
             tr -d '\r' | sort > "$RUNNER_TEMP/windows.syms"
           cd "$RUNNER_TEMP"
           wc -l x86_64.syms aarch64.syms windows.syms
-          test "$(wc -l < x86_64.syms)" -ge 93
+          test "$(wc -l < x86_64.syms)" -eq 275
           diff -u x86_64.syms aarch64.syms
           diff -u x86_64.syms windows.syms
 

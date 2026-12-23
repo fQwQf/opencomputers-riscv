@@ -197,7 +197,7 @@ Delete `config/ocriscv/recipes.json` to regenerate defaults, or set `enableCusto
 
 ### Prerequisites
 - **JDK 17 / 21 / 25** (`.java-version` uses JDK 25; Jabel compiles mod classes to Java 8 bytecode for Minecraft 1.7.10).
-- *(Optional, only if modifying C/JIT/codec sources)* **GCC** (Linux x86-64 / AArch64) and/or **MinGW-w64** (`x86_64-w64-mingw32-gcc`) for Windows x86-64. Prebuilt native libraries are already bundled under `src/main/resources/assets/ocriscv/natives/`.
+- *(Optional, only if modifying the native bridge or AeroVM)* **GCC** (Linux x86-64 / AArch64), **MinGW-w64** (`x86_64-w64-mingw32-gcc`) for Windows x86-64, and JDK headers (`include/jni.h`). Prebuilt native libraries are already bundled under `src/main/resources/assets/ocriscv/natives/`.
 
 ### Build Commands
 ```bash
@@ -207,18 +207,21 @@ Delete `config/ocriscv/recipes.json` to regenerate defaults, or set `enableCusto
 # Run unit tests
 ./gradlew test
 
-# Optional: rebuild native JNI libraries (TCG-JIT, C11 interpreter, H.264, Opus)
-make -C native linux
-make -C native windows
+# Optional: rebuild the mod-owned JNI bridge (AeroVM stays unmodified under native/)
+make -C jni-bridge linux JAVA_HOME_LINUX=/path/to/jdk
+make -C jni-bridge linux-x86_64
 # Linux AArch64 can also be cross-compiled with aarch64-linux-gnu-gcc
-make -C native linux-aarch64 verify-aarch64
-# Run locally on Linux x86-64 or AArch64 with JDK headers
+make -C jni-bridge linux-aarch64 JAVA_HOME_LINUX=/path/to/jdk
+# Windows x86-64 (MinGW-w64)
+make -C jni-bridge windows JAVA_HOME_LINUX=/path/to/jdk
+# Verify all 275 JNI exports and run the pure-C AeroVM JIT parity test
+make -C jni-bridge verify JAVA_HOME_LINUX=/path/to/jdk
 make -C native test-jit
 ```
 
 ### Continuous integration
 
-[Build and Release](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml) compiles each library on its target host. Both Linux jobs run `make -C native test-jit` to compare JIT execution against the C interpreter on identical instruction streams. The packaging job compares JNI exports across all three builds, runs Gradle checks and verifies each library in the final JAR byte for byte against its CI artifact. Tag pushes also publish JARs and SHA-256 checksums.
+[Build and Release](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml) compiles each library on its target host. Both Linux jobs run `make -C native test-jit` for the pure-C AeroVM JIT parity test and `make -C jni-bridge linux` to build the mod-side JNI bridge. The packaging job compares JNI exports across all three builds, runs Gradle checks and verifies each library in the final JAR byte for byte against its CI artifact. Tag pushes also publish JARs and SHA-256 checksums.
 
 ---
 
@@ -226,5 +229,5 @@ make -C native test-jit
 
 - **OpenComputers RISC-V** is licensed under the **MIT License** — see [LICENSE](LICENSE).
 - **TianoCore EDK II (`RISCV_VIRT`) Firmware**: The bundled `RISCV_VIRT_CODE.fd.gz` and `RISCV_VIRT_VARS.fd.gz` images in `src/main/resources/assets/ocriscv/roms/edk2/` are distributed under the **BSD-2-Clause-Patent** license (see [`src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt`](src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt)).
-- **Pure-C Platform Core & Standalone CLI**: `native/src/ocriscv_*.c` implements the platform devices and host services (disk image formats, UEFI/FAT/PE helpers, Linux Image/ELF/initrd/FDT boot loader, NVRAM snapshots, DEFLATE/zlib, user-mode network stack, terminal, optical archive, audio, USB/xHCI, PCIe) as a Minecraft-independent C API; `native/build/ocriscv-cli` is a standalone client for the same interfaces, and Java routes shared codecs/disk-image/Syscon/boot/NVRAM/device paths through the native bridge when available.
-- **Native Codecs**: The bundled RFC 6716 Opus (`native/src/ocriscv_opus.c`) and H.264 Constrained Baseline (`native/src/ocriscv_h264.c`) encoders/decoders are clean-room pure-C11 implementations with zero external library dependencies.
+- **Pure-C Platform Core & Standalone CLI**: `native/` is the independent AeroVM project (pure-C11, Minecraft/JVM-independent); its `src/` implements the platform devices and host services (disk image formats, UEFI/FAT/PE helpers, Linux Image/ELF/initrd/FDT boot loader, NVRAM snapshots, DEFLATE/zlib, user-mode network stack, terminal, optical archive, audio, USB/xHCI, PCIe) and `native/build/aerovm` is the standalone CLI. The mod-owned `jni-bridge/` adapts AeroVM's C API to the `com.ocriscv.*` JNI ABI without modifying AeroVM.
+- **Native Codecs**: The bundled RFC 6716 Opus (`native/src/backends/aerovm_opus.c`) and H.264 Constrained Baseline (`native/src/backends/aerovm_h264.c`) encoders/decoders are clean-room pure-C11 implementations with zero external library dependencies; `jni-bridge/src/ocriscv_jni_media.h` exposes them to Java.

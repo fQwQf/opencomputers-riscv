@@ -197,7 +197,7 @@
 
 ### 构建环境
 - **JDK 17 / 21 / 25**（`.java-version` 指定 JDK 25；通过 Jabel 编译为兼容 Minecraft 1.7.10 的 Java 8 字节码）。
-- *（可选，仅在修改 C/JIT/编解码器源码时需要）* **GCC**（Linux x86-64 / AArch64）及/或 **MinGW-w64**（`x86_64-w64-mingw32-gcc`，用于交叉编译 Windows x86-64）。仓库已在 `src/main/resources/assets/ocriscv/natives/` 中预置可直接使用的原生库。
+- *（可选，仅在修改 JNI 桥接层或 AeroVM 时需要）* **GCC**（Linux x86-64 / AArch64）、**MinGW-w64**（`x86_64-w64-mingw32-gcc`，用于交叉编译 Windows x86-64）以及 JDK 头文件（`include/jni.h`）。仓库已在 `src/main/resources/assets/ocriscv/natives/` 中预置可直接使用的原生库。
 
 ### 构建命令
 ```bash
@@ -207,18 +207,21 @@
 # 运行单元测试
 ./gradlew test
 
-# 可选：重新编译原生 JNI 加速库（TCG-JIT、C11 解释器、H.264、Opus）
-make -C native linux
-make -C native windows
+# 可选：重新编译模组侧 JNI 桥接库（native/ 中的 AeroVM 保持不修改）
+make -C jni-bridge linux JAVA_HOME_LINUX=/path/to/jdk
+make -C jni-bridge linux-x86_64
 # 可用 aarch64-linux-gnu-gcc 交叉编译 Linux AArch64 版本
-make -C native linux-aarch64 verify-aarch64
-# 在有 JDK 头文件的 Linux x86-64 或 AArch64 主机上运行
+make -C jni-bridge linux-aarch64 JAVA_HOME_LINUX=/path/to/jdk
+# Windows x86-64（MinGW-w64）
+make -C jni-bridge windows JAVA_HOME_LINUX=/path/to/jdk
+# 校验 275 个 JNI 导出并运行 AeroVM 纯 C JIT 对照测试
+make -C jni-bridge verify JAVA_HOME_LINUX=/path/to/jdk
 make -C native test-jit
 ```
 
 ### 持续集成
 
-[Build and Release](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml) 分别在 Linux x86-64、Linux ARM64 和 Windows x86-64 上编译原生库。两个 Linux 任务都运行 `make -C native test-jit`，用相同的指令序列对比 JIT 与 C 解释器的执行结果。打包任务比对三套 JNI 导出符号，运行 Gradle 检查，并逐字节核对成品 JAR 中的三个库。推送标签时另行发布 JAR 和 SHA-256 校验值。
+[Build and Release](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml) 分别在 Linux x86-64、Linux ARM64 和 Windows x86-64 上编译原生库。两个 Linux 任务都运行 `make -C native test-jit` 验证 AeroVM 纯 C JIT，并运行 `make -C jni-bridge linux` 构建模组侧 JNI 桥接库。打包任务比对三套 JNI 导出符号，运行 Gradle 检查，并逐字节核对成品 JAR 中的三个库。推送标签时另行发布 JAR 和 SHA-256 校验值。
 
 ---
 
@@ -226,5 +229,5 @@ make -C native test-jit
 
 - **OpenComputers RISC-V** 基于 **MIT 许可证**开源 —— 详见 [LICENSE](LICENSE)。
 - **TianoCore EDK II (`RISCV_VIRT`) 固件**：位于 `src/main/resources/assets/ocriscv/roms/edk2/` 的预编译 `RISCV_VIRT_CODE.fd.gz` 与 `RISCV_VIRT_VARS.fd.gz` 基于 **BSD-2-Clause-Patent** 许可证分发（详见 [`src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt`](src/main/resources/assets/ocriscv/roms/edk2/LICENSE.txt)）。
-- **纯 C 平台核心与独立客户端**：`native/src/ocriscv_*.c` 以不依赖 Minecraft/JVM 的纯 C 接口实现平台设备与宿主服务（磁盘镜像格式、UEFI/FAT/PE 辅助、Linux Image/ELF/initrd/FDT 引导、NVRAM 快照、DEFLATE/zlib、用户态网络栈、终端、光盘归档、音频、USB/xHCI、PCIe 等）；`native/build/ocriscv-cli` 可直接调用同一接口独立运行，Java 侧在原生库可用时通过 JNI 桥接共享编解码、磁盘镜像、Syscon、引导、NVRAM 与设备等核心逻辑。
-- **原生音视频编解码器**：内置 RFC 6716 Opus（`native/src/ocriscv_opus.c`）与 H.264 Constrained Baseline（`native/src/ocriscv_h264.c`）编解码器均为零外部库依赖的洁净室纯 C11 实现。
+- **纯 C 平台核心与独立客户端**：`native/` 是独立的 AeroVM 项目（纯 C11，不依赖 Minecraft/JVM）；其 `src/` 以纯 C 接口实现平台设备与宿主服务（磁盘镜像格式、UEFI/FAT/PE 辅助、Linux Image/ELF/initrd/FDT 引导、NVRAM 快照、DEFLATE/zlib、用户态网络栈、终端、光盘归档、音频、USB/xHCI、PCIe 等），`native/build/aerovm` 是同一接口的独立 CLI。模组在 `jni-bridge/` 中维护自己的 JNI 适配层，将 AeroVM 的 C API 转换为旧 `com.ocriscv.*` JNI ABI，且不修改 AeroVM。
+- **原生音视频编解码器**：内置 RFC 6716 Opus（`native/src/backends/aerovm_opus.c`）与 H.264 Constrained Baseline（`native/src/backends/aerovm_h264.c`）编解码器均为零外部库依赖的洁净室纯 C11 实现；`jni-bridge/src/ocriscv_jni_media.h` 将其暴露给 Java。
