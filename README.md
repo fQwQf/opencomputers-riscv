@@ -2,9 +2,9 @@
 
 **English** | [简体中文](README_zh.md)
 
-[![Build](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml/badge.svg)](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml)
-[![Release](https://img.shields.io/badge/GitHub-Releases-blue.svg)](https://github.com/fQwQf/opencomputers-riscv/releases)
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.7.10%20(Forge%20%2F%20GTNH)-brightgreen.svg)](https://github.com/fQwQf/opencomputers-riscv)
+[![Build](https://github.com/Lone-Air/opencomputers-riscv/actions/workflows/build.yml/badge.svg)](https://github.com/Lone-Air/opencomputers-riscv/actions/workflows/build.yml)
+[![Release](https://img.shields.io/badge/GitHub-Releases-blue.svg)](https://github.com/Lone-Air/opencomputers-riscv/releases)
+[![Minecraft](https://img.shields.io/badge/Minecraft-1.7.10%20(Forge%20%2F%20GTNH)-brightgreen.svg)](https://github.com/Lone-Air/opencomputers-riscv)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
 **OpenComputers RISC-V** turns OpenComputers computers and server racks in Minecraft 1.7.10 into genuine 64-bit RISC-V (`RV64GCV` + `Sv39` + `MTTCG SMP` + `x86-64 / AArch64 TCG-JIT`) virtual machines capable of booting real Linux distributions (Alpine, Debian, etc.) and LiberNT via genuine TianoCore EDK II UEFI — complete with multi-block 24-bit TrueColor displays, full-duplex virtual audio, multi-cable OC-interop networking, optical/HDD/RAID storage, and an OpenComputers world-interaction bridge.
@@ -221,7 +221,7 @@ make -C native test-jit
 
 ### Continuous integration
 
-[Build and Release](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml) compiles each library on its target host. Both Linux jobs run `make -C native test-jit` for the pure-C AeroVM JIT parity test and `make -C jni-bridge linux` to build the mod-side JNI bridge. The packaging job compares JNI exports across all three builds, runs Gradle checks and verifies each library in the final JAR byte for byte against its CI artifact. Tag pushes also publish JARs and SHA-256 checksums.
+[Build and Release](https://github.com/Lone-Air/opencomputers-riscv/actions/workflows/build.yml) compiles each library on its target host. Both Linux jobs run `make -C native test-jit` for the pure-C AeroVM JIT parity test and `make -C jni-bridge linux` to build the mod-side JNI bridge. The packaging job compares JNI exports across all three builds, runs Gradle checks and verifies each library in the final JAR byte for byte against its CI artifact. Tag pushes also publish JARs and SHA-256 checksums.
 
 ---
 

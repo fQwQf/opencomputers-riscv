@@ -2,9 +2,9 @@
 
 [English](README.md) | **简体中文**
 
-[![Build](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml/badge.svg)](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml)
-[![Release](https://img.shields.io/badge/GitHub-Releases-blue.svg)](https://github.com/fQwQf/opencomputers-riscv/releases)
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.7.10%20(Forge%20%2F%20GTNH)-brightgreen.svg)](https://github.com/fQwQf/opencomputers-riscv)
+[![Build](https://github.com/Lone-Air/opencomputers-riscv/actions/workflows/build.yml/badge.svg)](https://github.com/Lone-Air/opencomputers-riscv/actions/workflows/build.yml)
+[![Release](https://img.shields.io/badge/GitHub-Releases-blue.svg)](https://github.com/Lone-Air/opencomputers-riscv/releases)
+[![Minecraft](https://img.shields.io/badge/Minecraft-1.7.10%20(Forge%20%2F%20GTNH)-brightgreen.svg)](https://github.com/Lone-Air/opencomputers-riscv)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
 **OpenComputers RISC-V** 将 Minecraft 1.7.10 中的 OpenComputers 电脑与服务器机架升级为真正的 64 位 RISC-V（`RV64GCV` + `Sv39` + `MTTCG SMP` + `x86-64 / AArch64 TCG-JIT`）虚拟机，支持通过正版 TianoCore EDK II UEFI 引导真实 Linux 发行版（Alpine、Debian 等）与 LiberNT，并提供多方块 24 位真彩色显示屏、全双工虚拟音频、多路 OC 互通网络、光学/大容量硬盘/RAID 存储生态以及 OpenComputers 世界交互桥接。
@@ -221,7 +221,7 @@ make -C native test-jit
 
 ### 持续集成
 
-[Build and Release](https://github.com/fQwQf/opencomputers-riscv/actions/workflows/build.yml) 分别在 Linux x86-64、Linux ARM64 和 Windows x86-64 上编译原生库。两个 Linux 任务都运行 `make -C native test-jit` 验证 AeroVM 纯 C JIT，并运行 `make -C jni-bridge linux` 构建模组侧 JNI 桥接库。打包任务比对三套 JNI 导出符号，运行 Gradle 检查，并逐字节核对成品 JAR 中的三个库。推送标签时另行发布 JAR 和 SHA-256 校验值。
+[Build and Release](https://github.com/Lone-Air/opencomputers-riscv/actions/workflows/build.yml) 分别在 Linux x86-64、Linux ARM64 和 Windows x86-64 上编译原生库。两个 Linux 任务都运行 `make -C native test-jit` 验证 AeroVM 纯 C JIT，并运行 `make -C jni-bridge linux` 构建模组侧 JNI 桥接库。打包任务比对三套 JNI 导出符号，运行 Gradle 检查，并逐字节核对成品 JAR 中的三个库。推送标签时另行发布 JAR 和 SHA-256 校验值。
 
 ---
 
