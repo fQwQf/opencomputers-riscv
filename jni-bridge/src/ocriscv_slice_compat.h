@@ -1,9 +1,10 @@
 /*
  * Mod-side compatibility copy of AeroVM's run_hart_slice_core_raw().
- * AeroVM commit db60b36 skips the JIT path for a 1-instruction slice budget
+ * AeroVM skips the JIT path for a 1-instruction slice budget
  * (`if (jit_budget > 1)`), while the mod's JNI contract expects the dedicated
  * cached 1-insn partial-tail TB (0 interpreter fallbacks, compiled_blocks > 0).
  * This shim keeps AeroVM untouched and restores the original budget > 0 gate.
+ * Re-synced against AeroVM commit d7d17e6.
  */
 #ifndef OCRISCV_SLICE_COMPAT_H
 #define OCRISCV_SLICE_COMPAT_H
@@ -212,13 +213,20 @@ static int32_t mod_run_hart_slice_core_raw(
                 if (executed > 0) {
                     steps += (int32_t)executed;
                     clint_accum = clint_live.clint_accum;
+                }
+                if (clint_live.mtime > mtime) {
                     mtime = clint_live.mtime;
-                    if (clint_live.stimecmp != stimecmp || clint_live.sbi_timer_armed != sbi_timer_armed) {
-                        stimecmp = clint_live.stimecmp;
-                        sbi_timer_armed = clint_live.sbi_timer_armed;
-                        sbi_timer_dirty = true;
-                        clint_sync_to_cpu(ctx, mtime, mtimecmp, stimecmp, sbi_timer_armed, msip);
+                }
+                if (clint_live.stimecmp != stimecmp || clint_live.sbi_timer_armed != sbi_timer_armed) {
+                    stimecmp = clint_live.stimecmp;
+                    sbi_timer_armed = clint_live.sbi_timer_armed;
+                    sbi_timer_dirty = true;
+                    if (m != NULL) {
+                        __atomic_store_n(&m->clint_stimecmp[ctx->hart_id], stimecmp, __ATOMIC_RELEASE);
+                        __atomic_store_n(&m->clint_sbi_timer_armed[ctx->hart_id],
+                                         sbi_timer_armed ? 1U : 0U, __ATOMIC_RELEASE);
                     }
+                    clint_sync_to_cpu(ctx, mtime, mtimecmp, stimecmp, sbi_timer_armed, msip);
                 }
                 if (RV_UNLIKELY(ctx->jit_exit_code != 0U)) {
                     uint8_t je = ctx->jit_exit_code;
@@ -317,12 +325,13 @@ static int32_t mod_run_hart_slice_core_raw(
 
         if (RV_LIKELY(st == STEP_OK)) {
             if (RV_UNLIKELY((insn & 0x7FU) == 0x73U) && has_clint && m != NULL) {
-                uint64_t m_st = m->clint_stimecmp[ctx->hart_id];
-                bool m_arm = (m->clint_sbi_timer_armed[ctx->hart_id] != 0U);
+                uint64_t m_st = __atomic_load_n(&m->clint_stimecmp[ctx->hart_id], __ATOMIC_ACQUIRE);
+                bool m_arm = (__atomic_load_n(&m->clint_sbi_timer_armed[ctx->hart_id], __ATOMIC_ACQUIRE) != 0U);
                 if (m_st != stimecmp || m_arm != sbi_timer_armed) {
                     stimecmp = m_st;
                     sbi_timer_armed = m_arm;
                     sbi_timer_dirty = true;
+                    clint_sync_to_cpu(ctx, mtime, mtimecmp, stimecmp, sbi_timer_armed, msip);
                 }
             }
             ctx->pc = next_pc;
@@ -372,6 +381,16 @@ static int32_t mod_run_hart_slice_core_raw(
                     mtime += ticks_per_256;
                     clint_sync_to_cpu(ctx, mtime, mtimecmp, stimecmp, sbi_timer_armed, msip);
                 }
+            }
+            if (live_wallclock && has_clint) {
+                uint64_t live = 0ULL;
+                if (!rv_read_machine_live_mtime(m, &live)) {
+                    uint64_t now_ns = rv_host_monotonic_ns();
+                    uint64_t delta_ns = (now_ns >= ctx->mtime_anchor_ns) ? (now_ns - ctx->mtime_anchor_ns) : 0ULL;
+                    live = ctx->mtime_anchor_val + (delta_ns / 100ULL);
+                }
+                if (live > mtime) mtime = live;
+                clint_sync_to_cpu(ctx, mtime, mtimecmp, stimecmp, sbi_timer_armed, msip);
             }
             if ((rv64_mip_load_atomic(ctx) & ctx->mie) != 0ULL) {
                 continue;
